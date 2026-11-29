@@ -13,6 +13,13 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-11-29: #36 is web plus contract; deletion is queued, both buttons kept (#36)
+
+- **Context:** The `/my-data` page needs export, delete and withdraw, but no consent, export or delete endpoint or user identity exists yet (#41, #42, #47).
+- **Decision:** Web and the shared zod contract only (`GET /me/data`, `DELETE /me`, `DELETE /consent`); the server lands in #47 and #42. The user kept both Delete and Withdraw buttons. Deletion returns a queued 202 `{ requestedAt }` receipt, and the UI says "is being deleted", shown only after a valid receipt. Privacy notice v1 is unchanged until #46 sets retention (changing it forces re-consent). The export excludes audit events, guardrail decisions, prompt versions and internal ids. `audit_logs` rows are never deleted (rule 4).
+- **Verified by:** `my-data.test.ts` (shared), `my-data-client.test.ts`, `my-data-dom.test.tsx`, `my-data/page.test.tsx`; no real end-to-end run is possible until #42/#47.
+- **Source:** PR for #36
+
 ## 2026-11-28: Emergency number is 999 (Bangladesh), not #50's 995 / SOS 1767 (#35)
 
 - **Context:** Issue #50's body asks for "995" and "SOS 1767", which are Singapore numbers, but the clinic is set in Bangladesh (#17/#18) and all content already says 999. #35 also needed a way to tell refusals and emergencies apart before the server guardrails (#49–#51) exist.
