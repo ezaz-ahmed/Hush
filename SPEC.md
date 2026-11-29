@@ -1,155 +1,171 @@
-# Spec: Accessibility and mobile responsiveness
+# Spec: PII redaction module
 
 ## Objective
 
-The web app (#32 to #36) has four pages: home, `/chat` (consent gate, chat, citations, refusal and emergency states), `/privacy` and `/my-data`. They were built with some accessibility in place (labels, `role="alert"` on errors and emergencies, focus management on `/my-data`), but there was no pass over keyboard use, screen-reader announcements during streaming, or small screens. Patients use this on phones, and some use a keyboard or a screen reader. This ticket fixes the gaps found in the code below. It does not add features.
+CLAUDE.md rule 1: all user text goes through PII redaction before it reaches an LLM, embedding provider, tracing service or log. That module does not exist yet, and the chat module stays unmounted until it does. This ticket builds the **redaction module itself**: a pure function that finds PII in a string and replaces it with numbered placeholders like `[PHONE_1]`, plus the mapping back to the originals, which stays server-side.
 
-**Acceptance criteria (from issue #37):**
+Related tickets, kept out of scope here:
 
-- [ ] Keyboard navigation and focus states
-- [ ] ARIA live region for streaming messages
-- [ ] Works on small screens
+| Ticket | Covers                                                                                                               |
+| ------ | -------------------------------------------------------------------------------------------------------------------- |
+| #39    | Exhaustive tests: table-driven cases for every type, fast-check property tests, false-positive suite on health text. |
+| #40    | Wiring: redaction as a required step in the chat pipeline (query embedding and LLM prompt), provider-mock test.      |
+| #52    | Output check that blocks answers echoing detected PII (uses this module's mapping).                                  |
+| #73    | pino logging with redaction of log fields.                                                                           |
+
+**Acceptance criteria (from issue #38):**
+
+- [ ] Emails, phone numbers (SG and international), dates of birth
+- [ ] Singapore NRIC/FIN with checksum validation
+- [ ] Names via heuristics or a lightweight library
+- [ ] Placeholder mapping kept server-side only
 
 **What exists today (checked in the code):**
 
-| Piece                                        | State                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Focus styles (`globals.css`)                 | Only `@import 'tailwindcss'`. No `focus-visible` styles anywhere in `src/`. Tailwind 4 preflight keeps browser defaults (Firefox `outline: auto`), so focus is visible but inconsistent, and faint on the dark Send / "I agree" buttons and the red emergency call link.                                                                                                                                                                   |
-| Message list (`ChatView` in `chat/chat.tsx`) | `<div role="log" aria-live="polite">` wraps every message. Tokens are appended to the streaming message inside it, so screen readers can announce each chunk. The streaming message has `aria-busy`, which screen readers honour inconsistently. `chat.test.tsx` pins `role="log"` and `aria-live="polite"`.                                                                                                                               |
-| Emergency (`EmergencyNotice`)                | `role="alert"` inside the polite log (#35, decided: a possible double announcement accepted over a missed one).                                                                                                                                                                                                                                                                                                                            |
-| Input in flight                              | `<textarea disabled={inFlight}>`. Pressing Enter sends and disables the textarea, so focus falls to `<body>` for the whole stream; a `useEffect` refocuses it when the turn ends. `chat-dom.test.tsx` asserts `box().disabled === true` in flight.                                                                                                                                                                                         |
-| Source panel                                 | Not a dialog: an inline `<section>` "Sources" list per answer; citation superscripts are `#src-…` anchor links. No Escape handling is needed.                                                                                                                                                                                                                                                                                              |
-| `/my-data`                                   | Confirm step is inline (not a dialog). Focus moves to the confirm button, back to the trigger on cancel or failure, and to the `role="status"` block when done. Already good.                                                                                                                                                                                                                                                              |
-| Tap targets                                  | Send, "I agree", `/my-data` buttons are `px-3 py-1 text-sm` (about 28px tall). Retry, "Not now", "My data", "View source" are bare text links. Emergency call link is `px-4 py-2 text-lg` (about 44px).                                                                                                                                                                                                                                    |
-| Small screens                                | Layouts are single-column `max-w-2xl` with `p-4` / `p-6`, so they mostly fit. Risks: long unbroken strings (URLs, user text) in messages can overflow; `min-h-screen` (`100vh`) is taller than the visible area on mobile browsers, pushing the input below the fold; the textarea is `text-sm` (14px), which makes iOS Safari zoom on focus. Next adds `<meta name="viewport" content="width=device-width, initial-scale=1">` by default. |
-| Web test tooling                             | Vitest; `*.test.tsx` with `renderToStaticMarkup`, `*-dom.test.tsx` with jsdom + Testing Library + user-event. jsdom does no layout, so widths, overflow and target sizes cannot be unit tested. No Playwright (planned in #56).                                                                                                                                                                                                            |
+| Piece               | State                                                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Redaction           | Nothing. No `redaction/` folder, no PII-related code in `apps/api/src`.                                                       |
+| Chat input          | `chatRequestSchema` in `@hush/shared`: `message` trimmed, 1 to `CHAT_MESSAGE_MAX` (2000) chars. This caps redaction input.    |
+| Pure-module pattern | `chat/citations.ts`: one exported pure function, doc comment, discriminated result, test beside it. This module follows that. |
+| Test tooling        | Vitest `unit` project. No fast-check yet (#39 adds it).                                                                       |
 
 ## Decisions
 
-### 1. Keyboard navigation and focus states
+- **Pure functions only, no Nest provider.** The module has no dependencies and no state, so there is nothing to inject. #40 imports `redact` directly. A provider can be added in #40 if it turns out to need one.
+- **Location:** `apps/api/src/redaction/`, not `@hush/shared`. The mapping is server-only, and keeping the code out of the web bundle makes that structural.
+- **API:**
 
-- **One global focus style** in `globals.css`: `:focus-visible { outline: 2px solid var(--color-neutral-900); outline-offset: 2px }`. The offset puts the ring on the white page background, so it stays visible next to dark and red fills without a second colour. One rule covers every link, button and the textarea, present and future, instead of per-element classes. Mouse clicks do not show it (`:focus-visible`), keyboard focus always does. Never `outline: none` without a replacement.
-- **Focus stays on the input while a reply streams.** The textarea becomes `readOnly` + `aria-disabled` in flight instead of `disabled`, so focus is not dropped to `<body>`. Send stays `disabled` in flight as today. A second Enter during streaming is already a no-op (`chatReducer` ignores `submit` while in flight). Typing is blocked by `readOnly`, so the behaviour for sighted users is unchanged.
-- **Tab order is DOM order**, which is already logical on every page (nav "My data" → consent screen or messages → textarea → Send). No `tabIndex > 0`. No skip link: the chat page has one nav link before the content.
-- **No Escape handling.** There is no dialog or popover in the app (the source panel and the `/my-data` confirm are inline). If a dialog is added later, it owns its Escape and focus trap.
-- **Enter / Shift+Enter** in the textarea stay as built in #32 (Enter sends, Shift+Enter is a newline, IME composition is respected). A visible hint under the label ("Enter to send, Shift+Enter for a new line") is added so the behaviour is discoverable, and the textarea references it with `aria-describedby`.
+  ```ts
+  export type PiiCategory = 'EMAIL' | 'PHONE' | 'NRIC' | 'DOB' | 'NAME';
 
-### 2. ARIA live region for streaming messages
+  export interface Redaction {
+    /** Input with every detected value replaced by `[CATEGORY_n]`. */
+    text: string;
+    /** Placeholder -> first-seen original. Server-side only: never log, trace, persist in clear or send out. */
+    mapping: ReadonlyMap<string, string>;
+    /** Distinct values per category. Safe to log (categories and counts, no content). */
+    counts: Readonly<Record<PiiCategory, number>>;
+  }
 
-- **The message list stops being live.** Remove `role="log"` (it implies `aria-live="polite"`) and `aria-live` from the list; it becomes a plain container (a `<section aria-label="Conversation">` so it is a landmark screen-reader users can jump to). Tokens no longer trigger announcements.
-- **One visually hidden polite region** (`<div role="status" aria-live="polite" aria-atomic="true" className="sr-only">`), always mounted in `ChatView`, holds the text to announce:
-  - while `pending`/`streaming`: "Hush is answering" (once per turn, so the user knows something is happening);
-  - on `done` with `answer`: the final answer text with the `[S#]` markers removed (the string parts from `splitCitations` joined), followed by "N sources" when there are citations;
-  - on `done` with `refusal` / `no_answer`: "Hush can't answer this. " + the server text (same label as the visible notice);
-  - on `error`: the visible error text;
-  - on `done` with `emergency`: **nothing** (see below).
-    The region's text is derived from the last assistant message in `state`, so it changes only when that message changes state, not on every token.
-- **Emergency stays assertive.** `EmergencyNotice` keeps `role="alert"`. With the list no longer live, the alert is the only announcement for that turn, which also removes the double announcement #35 accepted. The polite region is left empty for emergencies so the alert is not repeated.
-- The visible message rendering (`CitedText`, `Sources`, notices, Retry) is unchanged.
+  export function redact(text: string): Redaction;
+  export function isValidNric(id: string): boolean;
+  ```
 
-### 3. Works on small screens
+  `mapping` is a `Map` subclass (`PiiMapping`) on purpose: `JSON.stringify` turns it into `{}` and `util.inspect` (so `console.log`, the Nest logger and test diffs) prints `PiiMapping(n entries, redacted)`, so accidentally logging the whole result does not leak values. The public type stays `ReadonlyMap<string, string>`. `counts` always has all five keys (0 when none found).
 
-Target: **320 CSS px wide** (WCAG 1.4.10 reflow), checked also at 375px and 768px, in portrait.
+- **No `restore()`.** Nothing needs to put PII back into text yet. The answer goes to the patient with placeholders as written by the LLM, and #52 compares against `mapping` values directly. Adding `restore()` later is a few lines.
+- **Placeholders:** `[EMAIL_n]`, `[PHONE_n]`, `[NRIC_n]`, `[DOB_n]`, `[NAME_n]`. `n` starts at 1 per category per `redact()` call, in order of first appearance. The same value seen again gets the same placeholder. "Same" uses a normalised key per category:
+  - EMAIL: lowercased.
+  - PHONE: digits only, with a leading SG `65` country code dropped, so `+65 9123 4567` and `91234567` match.
+  - NRIC: uppercased, separators removed.
+  - DOB: the matched date text, trimmed.
+  - NAME: lowercased, whitespace collapsed.
 
-- No horizontal scroll on any page at 320px: message bubbles, notices, source excerpts and URLs get `break-words` (`overflow-wrap: anywhere` where needed) and `min-w-0`; user bubbles get `max-w-full`.
-- Chat and consent containers use `min-h-dvh` instead of `min-h-screen`, so the input is not pushed under the mobile browser toolbar.
-- The textarea uses at least 16px text on small screens (`text-base sm:text-sm`) so iOS does not zoom on focus. Pinch-zoom stays enabled: no `maximum-scale` or `user-scalable=no` in the viewport.
-- **Tap targets at least 44×44 px** (WCAG 2.5.5) for buttons and standalone links: Send, Retry, "I agree", "Not now", "My data" nav links (chat and home), "View source", the three `/my-data` action and confirm buttons, Cancel, "Back to home", the emergency call link. Implemented with `min-h-11` (plus `inline-flex items-center` and padding for links). **Inline links inside a sentence** (citation superscripts, the "privacy notice" link in the consent text) are exempt, as WCAG 2.5.8 allows for inline targets.
-- Shared button class strings in `my-data.tsx` (`button`, `danger`) are updated in place; no new shared component.
+  Numbering is per call. Keeping placeholders stable across messages in one conversation is for #40 to decide, if needed.
 
-**Out of scope:** Playwright or any automated browser/visual test (#56); axe or other new dependencies; dark mode; landscape-specific layouts; auto-scrolling the conversation to the newest message; a skip link; localisation and RTL; reduced-motion work (the app has no animation); colour-contrast changes beyond the focus ring (current text colours, e.g. `neutral-500` on white at 4.7:1, already pass AA); any API change; rewording the privacy notice (would force a `PRIVACY_NOTICE_VERSION` bump).
+- **Detection order:** EMAIL, NRIC, PHONE, DOB, NAME. Each pass runs on the output of the one before, so an email's digits never get picked up as a phone number. No placeholder shape can match a later pattern.
+- **EMAIL:** a practical `local@domain.tld` pattern (letters, digits, `._%+-` in the local part, dotted domain, TLD of 2+ letters). Not full RFC 5322.
+- **NRIC/FIN:** prefixes S, T, F, G, M, then 7 digits and a check letter. `isValidNric` implements the checksum: weights 2,7,6,5,4,3,2; offset 4 for T and G, 3 for M; check letter from the ST, FG or M table. Known-valid vectors: `S1234567D`, `T1234567J`, `F1234567N`, `G1234567X`. The **M table must be confirmed against an authoritative source** while implementing (published versions vary in table order), and the M test vector worked out from it.
+  - **Strict shape** (uppercase, contiguous, deliberately not word-bounded so an NRIC embedded in a longer run is still caught, e.g. `S1234567A`): **always redacted, whatever the checksum.** This fails closed: a mistyped NRIC is one character away from a real one and still identifies someone, and the shape is too specific to cause real false positives in health questions.
+  - **Loose shapes** (lowercase, or a space or hyphen between parts, e.g. `s1234567d`, `S 1234567 D`, `S1234567-D`): **redacted only if the checksum is valid.** The checksum is what keeps these looser patterns from matching unrelated text.
+- **PHONE:**
+  - SG: optional `+65` / `(+65)` / `+65-`, then 8 digits starting 3, 6, 8 or 9, optionally split 4+4 by a space or hyphen (`9123 4567`, `6123-4567`). Bare `65` without `+` is not a country code (too ambiguous).
+  - International: `+` and a 1 to 3 digit country code, then 7 to 14 more digits, with single spaces, hyphens or one pair of brackets allowed between digit groups (`+1 (415) 555-0132`, `+44 20 7946 0958`).
+  - Not redacted: number runs without `+` that are not SG-shaped, so doses, counts, years and prices stay untouched.
+- **DOB: only dates near a birth cue, not every date.** Health questions are full of dates that are not PII and are needed for a useful answer ("started finasteride on 3 March 2024", "since 01/06/2025"). Redacting all of them would hurt answers for little privacy gain, since a date without other identifiers points to no one.
+  - Cues (case-insensitive): `born`, `DOB`, `D.O.B.`, `date of birth`, `birthday`, `birth date`.
+  - A date is redacted when it follows a cue within the same clause, with up to 3 filler words between (`born on`, `DOB:`, `date of birth is`, `my birthday is on`).
+  - Formats: `d/m/yyyy`, `d-m-yyyy`, `d.m.yyyy` (also 2-digit years), ISO `yyyy-mm-dd`, `3 March 1990`, `3rd Mar 1990`, `March 3, 1990`, `March 1990`, and a bare year (`born in 1990`).
+  - Known limit: a date before the cue (`12/03/1990 is my birthday`) or with no cue is not redacted. Age (`I'm 34`) is not redacted: on its own it does not identify anyone.
+- **NAME: heuristics, no library.** Name libraries (compromise and similar) add a large dependency with no Singapore-name coverage and still miss names that have no context. Cue phrases catch the common way patients introduce themselves or others. Three cue tiers:
+  - **Strong** (`my name is`, `name:`, `call me`): the next 1 to 4 words are taken **whatever their case** (`my name is tan wei ming`). Stops at punctuation or a stopword (`and`, `i`, `im`, `but`, `from`, `here`, `with`, ...).
+  - **Honorific** (`Dr`, `Dr.`, `Mr`, `Mrs`, `Ms`, `Mdm`, `Miss`, `Prof`): the next 1 to 4 **capitalised** words. Only the name is replaced, not the title (`Dr [NAME_1]`).
+  - **Weak** (`I'm`, `I am`, `this is`): the next 1 to 4 **capitalised** words, and the first one must not be on a short denylist of common capitalised non-names after these cues (`Not`, `Worried`, `Sorry`, `Taking`, `Allergic`, `Pregnant`, `Diabetic`, `Male`, `Female`, `Singaporean`, ...).
+  - A "word" is Unicode letters plus internal `'` or `-` (`O'Brien`, `Siew-Ling`, `José`), using the `u` flag and `\p{L}` / `\p{Lu}`. Malay and Indian name connectors inside a run are kept as part of the name: `bin`, `binti`, `binte`, `bte`, `s/o`, `d/o`, in any case (`Ahmad bin Ali`, `Ravi S/O Kumar`). **Connectors do not count toward the 4-word cap:** up to 4 name words are taken on each side of one connector, and a connector is never split (`S/O` is redacted whole or left whole). A single capital letter with an optional `.` is an initial and stays in the name (`my name is S. Kumar`). Overlapping name matches are merged into one span. Input is NFC-normalised and zero-width characters (U+200B to U+200D, U+FEFF) are stripped before detection. One newline is allowed after `name:` and after a DOB cue.
+  - **Known limits, stated in the module doc comment:** names with no cue (`Tell Sarah I'm unwell`, a name signed at the end of a message), lowercase names after weak cues or honorifics, and names in non-Latin scripts are **not** caught. 4 or more spaces between name words, or more initials than the word cap, also end the run. Dotted initials without spaces (`S.K.`) count as one word. Words over 30 letters or with more than 3 hyphen or apostrophe parts end the name run (the rest of that word is still redacted). Weak cues will sometimes redact a capitalised non-name (`I'm Fine` gives `I'm [NAME_1]`). That is accepted: it costs a little answer quality and never leaks anything. #39's false-positive suite measures this, and #68 measures leakage.
+- **Never throws, never logs.** `redact` takes any string, including empty, and returns. No `console`, no logger import, and the mapping is never stored in module state.
+- **Known PHONE limits:** a bare `65` prefix with no separator (`6591234567`) and full-width digits are not redacted; to be tracked in #39.
+- **Accepted PHONE false positives:** the SG 4+4 split fails closed, so `Vitamin D 3000-4000 IU` and `walk 8000 9000 steps` are redacted as phones. Accepted; to be tracked in the #39 false-positive suite.
+- **Linear-time patterns.** Every regex has bounded repetition with no nested quantifiers over overlapping classes (no ReDoS). There is a timing test.
+- **Text that already looks like a placeholder** (a patient typing `[EMAIL_1]`) is not PII and is left in the text. To keep the mapping unambiguous, numbering skips any `[CATEGORY_n]` that appears literally in the input (`[EMAIL_1] and jane@example.com` gives `[EMAIL_1] and [EMAIL_2]`), so `counts` still counts distinct detected values. #40 should treat unmapped typed placeholders as plain text, and keep this in mind if it ever adds `restore()`.
+
+**Out of scope:** wiring into chat, embedding, tracing or logs (#40, #73, #74); exhaustive and property-based tests and fast-check (#39); output PII-echo check (#52); PII leakage evals (#68); addresses, postcodes, credit cards, bank accounts, passport numbers, medical record numbers, IP addresses and URLs (not in the issue; record as a follow-up if wanted); a Nest provider; `restore()`; placeholders stable across messages.
 
 ## Risk
 
-Not a high-risk area under CLAUDE.md: no change to redaction, consent enforcement, audit, retention, guardrails or prompts. **Safety-adjacent:** the emergency notice's announcement changes (the polite log no longer wraps it, so `role="alert"` alone announces it), and its call link gets a focus style. The tests below pin that the emergency still renders `role="alert"`, the `tel:` link stays reachable, and the polite region does not swallow or duplicate it. The PR description notes this.
+**High-risk under CLAUDE.md (redaction, rule 1).** This module is the single control between patient text and every external service. What can go wrong: a missed PII type or format (a leak), the mapping escaping through logs or serialisation, or catastrophic regex backtracking on hostile input. Mitigations: tests written first; a guarantee test that no detected original survives in `text`; `Map` for the mapping; no logging in the module; a timing test. Heuristic name detection is not complete, and the PR description must say so plainly along with the limits above. Tests in this ticket cover the contract and each category; #39 adds the exhaustive and property-based suite. Nothing calls the module until #40, so no runtime behaviour changes in this PR.
 
 ## Design
 
 ### Files
 
-| File                                                                    | Change                                                                                                                                                                                                               |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web/src/app/globals.css` (+ small test)                           | Global `:focus-visible` outline rule.                                                                                                                                                                                |
-| `apps/web/src/app/chat/chat.tsx` + `chat.test.tsx`, `chat-dom.test.tsx` | Non-live conversation section; sr-only polite status region with a small pure `announcement(state)` helper; textarea `readOnly`/`aria-disabled` in flight; Enter hint; tap-target and wrapping classes; `min-h-dvh`. |
-| `apps/web/src/app/chat/consent-gate.tsx` + test                         | Tap-target classes on "I agree" / "Not now"; `min-h-dvh`.                                                                                                                                                            |
-| `apps/web/src/app/chat/page.tsx`, `apps/web/src/app/page.tsx`           | Tap-target classes on the "My data" links.                                                                                                                                                                           |
-| `apps/web/src/app/my-data/my-data.tsx` + `my-data-dom.test.tsx`         | `min-h-11` on the shared button classes and "Back to home".                                                                                                                                                          |
-| `docs/a11y-checklist.md` (new)                                          | The manual checklist below, with the date and browser it was last run on. Referenced from the PR.                                                                                                                    |
+| File                                     | Change                                                                                          |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `apps/api/src/redaction/nric.ts` (new)   | `isValidNric`, the strict and loose NRIC patterns.                                              |
+| `apps/api/src/redaction/nric.test.ts`    | Checksum vectors and shapes.                                                                    |
+| `apps/api/src/redaction/redact.ts` (new) | `redact`, `PiiCategory`, `Redaction`; email, phone, DOB and name patterns; numbering and reuse. |
+| `apps/api/src/redaction/redact.test.ts`  | Contract, per-category, guarantee and timing tests.                                             |
 
-No new dependency, env var, migration or API change. `notice-body.tsx` is not touched.
+No new dependency, env var, migration, endpoint or shared-schema change.
 
 ### Code style
 
-```tsx
-// Pure, so it is unit tested without a DOM. Empty for emergencies: role="alert" announces those.
-export function announcement(state: ChatState): string {
-  const m = state.messages.findLast((x) => x.role === 'assistant');
-  if (!m) return '';
-  if (m.state === 'pending' || m.state === 'streaming') return 'Hush is answering';
-  if (m.state === 'error') return m.content;
-  // ...done kinds as in Decisions §2
+```ts
+/**
+ * Replaces detected PII with `[CATEGORY_n]` placeholders. Pure, never throws, never logs.
+ * The mapping holds raw PII: keep it in memory on the server; never log, trace or send it.
+ */
+export function redact(input: string): Redaction {
+  const state = newState();
+  let text = input;
+  for (const detector of DETECTORS) text = detector(text, state); // EMAIL, NRIC, PHONE, DOB, NAME
+  return { text, mapping: state.mapping, counts: state.counts };
 }
 ```
 
 ## Commands
 
 ```bash
-pnpm --filter @hush/web exec vitest run src/app/chat/chat.test.tsx
-pnpm --filter @hush/web exec vitest run src/app/chat/chat-dom.test.tsx
-pnpm --filter @hush/web dev          # manual checklist at http://localhost:3000
+pnpm --filter @hush/api exec vitest run --project unit src/redaction
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
 ## Testing strategy
 
-Tests first. Unit tests cover behaviour jsdom can see (ARIA, focus, classes); layout is covered by a manual checklist because jsdom does no layout.
+Tests first, Vitest `unit` project, beside the source. Fictional data only (`example.com`, SG numbers like `9123 4567`, NRIC vectors above). This ticket proves the contract and each category; #39 owns the exhaustive tables, fast-check properties and the larger false-positive suite.
 
-**Unit (Vitest):**
-
-- **`chat.test.tsx` (`renderToStaticMarkup`):**
-  - The message container has no `role="log"` and no `aria-live`; it is labelled "Conversation". (Replaces the current `role="log"` / `aria-live="polite"` assertion: a deliberate behaviour change, called out in the PR.)
-  - Exactly one `role="status"` `aria-live="polite"` `aria-atomic="true"` element, `sr-only`.
-  - `announcement()` cases: no messages → `''`; pending and streaming → "Hush is answering" (same string at different token counts); `answer` → text without `[S1]`-style markers plus "2 sources"; `refusal` and `no_answer` → "Hush can't answer this. " + text; `error` → error text; `emergency` → `''`.
-  - Emergency still renders `role="alert"` and the `tel:` link (regression).
-  - In flight, the textarea has `readonly` and `aria-disabled="true"` and no `disabled`; Send is `disabled`.
-  - Send, Retry and the emergency link carry `min-h-11`; the textarea has `aria-describedby` pointing at the Enter hint.
-- **`chat-dom.test.tsx` (jsdom):**
-  - After Enter sends, `document.activeElement` is the textarea while tokens stream and after `done` (replaces the `box().disabled === true` assertion).
-  - Typing during streaming does not change the value; a second Enter does not call `fetch` again.
-  - The status region reads "Hush is answering" after the first token, keeps that text after more tokens, and then the final answer text after `done`.
-  - A `done(emergency)` stream leaves the status region empty and shows `role="alert"`.
-- **`consent-gate.test.tsx`, `my-data-dom.test.tsx`:** "I agree", "Not now" and the `/my-data` buttons carry `min-h-11`. Existing focus-management tests keep passing.
-- **`globals.css` test** (reads the file, like `next-config.test.ts`): contains a `:focus-visible` rule with an `outline` and no bare `outline: none`.
-
-**Manual checklist (`docs/a11y-checklist.md`), run in Chrome DevTools device mode and with a screen reader (VoiceOver or NVDA):**
-
-1. Keyboard only, every page: every interactive element is reachable with Tab in a logical order, shows a visible focus ring, and activates with Enter/Space. No keyboard trap.
-2. Chat: send with Enter; focus stays in the textarea during and after the reply; Shift+Enter adds a newline.
-3. Screen reader: a streamed answer is announced once, when complete (not token by token), preceded by "Hush is answering"; a refusal is announced with its label; an emergency is announced immediately, once.
-4. At 320px, 375px and 768px wide, on home, consent screen, chat (with a long answer, a long URL in user text, Sources, a refusal, an emergency and an error), `/privacy`, `/my-data` (including the confirm step and done state): no horizontal scroll, no clipped text, input visible without scrolling on an empty chat.
-5. Tap targets: buttons and standalone links measure at least 44px high in DevTools.
-6. iOS Safari (or simulator) if available: focusing the textarea does not zoom; pinch-zoom works.
+- **`nric.test.ts`:** each valid vector is `true`; changing the check letter makes it `false`; wrong prefix (`A1234567D`), wrong length and empty string are `false`; lowercase valid input is `true`; the M vector from the confirmed table.
+- **`redact.test.ts`:**
+  - **Contract:** empty string gives `text: ''`, empty mapping, all counts 0; text with no PII comes back unchanged; `counts` always has all five keys; `JSON.stringify(result.mapping) === '{}'`.
+  - **EMAIL:** `email me at Jane.Doe+x@example.com` gives `[EMAIL_1]`; the same address in different case reuses `[EMAIL_1]`; a second address gives `[EMAIL_2]`.
+  - **NRIC:** valid strict gives `[NRIC_1]`; strict with a bad checksum is still redacted; valid loose (`s1234567d`, `S 1234567 D`) redacted; loose with a bad checksum left alone.
+  - **PHONE:** `91234567`, `9123 4567`, `+65 6123-4567`, `(+65) 81234567` redacted; `+65 9123 4567` and `91234567` in one message share `[PHONE_1]`; `+44 20 7946 0958` and `+1 (415) 555-0132` redacted; `take 2.5 mg twice`, `12345678` (starts with 1), `since 2019` and `$1200` left alone.
+  - **DOB:** `born on 3 March 1990`, `DOB: 03/03/1990`, `date of birth is 1990-03-03`, `born in 1990` redacted; `started on 3 March 2024` and `since 01/06/2025` left alone.
+  - **NAME:** `my name is tan wei ming` becomes `my name is [NAME_1]`; `Dr. Sarah Lim` becomes `Dr. [NAME_1]`; `I'm Aisha` redacted; `I'm worried` and `I'm Worried` left alone; `Ahmad bin Ali` after a cue is one `[NAME_1]`; `O'Brien` and `José` after cues redacted; the same name twice reuses `[NAME_1]`.
+  - **Mixed:** a message with one of each type gives the expected text and `counts` all 1; the email in it is not also matched as a phone or name.
+  - **Privacy guarantee:** for the mixed message and a few others, no `mapping` value appears in `text`, and every placeholder in `text` is a `mapping` key (and the reverse).
+  - **Placeholder-like input:** `[EMAIL_1]` typed by the user is left alone and does not throw.
+  - **Timing (ReDoS guard):** each of a `CHAT_MESSAGE_MAX`-length string of `a`, of digits with spaces, of `@.`, and of capitalised words after `my name is` redacts in under 250 ms.
 
 ## Boundaries
 
-- Always: tests first; keep `role="alert"` and the `tel:` link on emergencies; keep one polite region and keep it out of the token path; read the Next 16 docs in `apps/web/node_modules/next/dist/docs/` before touching Next APIs (e.g. `viewport`).
-- Ask first: adding any dependency (axe, Playwright); changing chat behaviour beyond the in-flight textarea change; touching `notice-body.tsx`; adding a dialog.
-- Never: `outline: none` without a replacement; disable pinch-zoom; announce every token; announce the emergency through the polite region as well as the alert; put message content anywhere other than the DOM (no logging).
+- Always: tests first; fictional PII in tests; bounded, non-nested regexes; fail closed on strict NRIC shapes; document the known limits in the module doc comment and the PR.
+- Ask first: adding a dependency (a name or phone library, fast-check before #39); adding PII categories not in the issue; turning DOB detection into all-dates; moving the module into `@hush/shared`.
+- Never: log, trace or serialise the mapping or matched values; put real PII in tests or fixtures; wire into chat or providers here (#40); weaken a test to make it pass.
 
 ## Success criteria
 
 - `pnpm lint && pnpm typecheck && pnpm test && pnpm build` pass.
-- Every unit case in the testing strategy has a test.
-- The manual checklist is run once, recorded in `docs/a11y-checklist.md` with date and browsers, and all items pass.
-- No new dependency, env var, migration or API change.
-- PR notes: the `role="log"` removal and the `disabled` → `readOnly` change (both replace existing assertions), and that the emergency announcement path changed (safety-adjacent).
+- Every case in the testing strategy has a test.
+- `redact` and `isValidNric` are exported from `apps/api/src/redaction/` with the API above; nothing else in the app changes.
+- No new dependency, env var, migration or endpoint.
+- The PR notes: high-risk (redaction, rule 1), the name-detection limits, the DOB-only-near-cues and NRIC fail-closed decisions, and that wiring is #40 and exhaustive tests are #39.
 
 ## Open questions
 
-None. All five decided by the user:
+None blocking. Decided here, change before the build if you disagree:
 
-1. **Announcement: the full answer.** The live region reads the final answer text with `[S#]` markers removed, followed by "N sources". Not just "Hush replied".
-2. **Textarea in flight: `readOnly` + `aria-disabled`, not `disabled`.** Accepted, to keep focus in place. The existing `disabled` assertion is replaced.
-3. **Tap targets: 44px (`min-h-11`).** Links inside a sentence are exempt.
-4. **No Playwright in this ticket.** Manual checklist now; automated viewport and axe checks belong to #56.
-5. **Checklist committed as `docs/a11y-checklist.md`.**
+1. **DOB scope:** only dates near birth cues, not every date.
+2. **Invalid NRIC checksum:** strict shapes are redacted anyway (fail closed); loose shapes need a valid checksum.
+3. **Names:** cue-based heuristics, no library; known misses accepted and stated.
+4. **No `restore()` and no Nest provider** until a consumer needs them.

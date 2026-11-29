@@ -13,6 +13,31 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-11-29: #38 redaction defaults and leaks caught in review (#38)
+
+- **Context:** #38 adds the PII redaction module (`apps/api/src/redaction/`): emails, SG and international phones, NRIC/FIN, dates of birth and names. It is not wired into chat until #40.
+- **Decision:** The user confirmed these defaults:
+  - Dates of birth are redacted only after a cue such as "born" or "DOB".
+  - An uppercase NRIC is redacted even when its checksum is wrong.
+  - Names are found by heuristics with no library, capped at 4 words.
+  - The module is plain functions, with no `restore()` and no Nest service.
+  - SG 4+4 digit pairs are redacted even when they are dose ranges such as "3000-4000 IU". These are accepted false positives for #39.
+
+  Three review rounds found leaks that the first tests missed:
+  - a rejected name run swallowing the next cue;
+  - a placeholder the user typed colliding with a real one;
+  - `name:Tan`;
+  - uppercase `S/O`;
+  - overlapping names;
+  - connectors counting toward the word cap;
+  - dotted initials such as `S.K.`;
+  - the mapping printing through `util.inspect`, which Nest's logger uses. It is now a `PiiMapping` that prints as redacted.
+
+  The privacy tests compared output only against values the detectors had found, so a missed value could never fail them. They now check exact expected text and hand-written PII lists. The M-series NRIC check table comes from the community implementation IonBazan/NRIC; ICA has not published one.
+
+- **Verified by:** `redact.test.ts`, `nric.test.ts`; Opus code review, security audit and test review.
+- **Source:** PR for #38
+
 ## 2026-11-29: #37 accessibility decisions and review catches (#37)
 
 - **Context:** #37 adds accessibility and mobile responsiveness to the chat, consent and my-data pages.
