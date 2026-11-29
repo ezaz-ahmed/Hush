@@ -9,7 +9,7 @@ export type ConsentScreenProps = { onAgree: () => void; pending?: boolean; error
 
 export function ConsentScreen({ onAgree, pending = false, error = false }: ConsentScreenProps) {
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-2xl flex-col gap-4 p-4">
+    <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 p-4">
       <h2 className="text-lg font-medium">Before you chat</h2>
       <p className="text-sm">
         Hush answers general questions from our knowledge base. We process what you type to answer
@@ -31,11 +31,11 @@ export function ConsentScreen({ onAgree, pending = false, error = false }: Conse
           type="button"
           onClick={onAgree}
           disabled={pending}
-          className="rounded bg-neutral-900 px-3 py-1 text-sm text-white disabled:opacity-50"
+          className="min-h-11 rounded bg-neutral-900 px-3 py-1 text-sm text-white disabled:opacity-50"
         >
           I agree
         </button>
-        <Link href="/" className="text-sm underline">
+        <Link href="/" className="inline-flex min-h-11 items-center text-sm underline">
           Not now
         </Link>
       </div>

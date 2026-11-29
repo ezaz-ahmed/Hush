@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, configure, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Chat } from './chat';
+
+// The sr-only status region repeats the visible reply, so ByText skips it; it is queried by role.
+configure({ defaultIgnore: 'script, style, [role="status"]' });
+const region = () => screen.getByRole('status');
 
 const ID = '11111111-1111-4111-8111-111111111111';
 const CONV = '22222222-2222-4222-8222-222222222222';
@@ -70,6 +74,27 @@ const flush = () => act(async () => void (await vi.advanceTimersByTimeAsync(0)))
 const noConsole = () => consoleSpies.forEach((s) => expect(s).not.toHaveBeenCalled());
 
 describe('Chat (jsdom)', () => {
+  it('announces "Hush is answering" through the tokens, then the final answer once', async () => {
+    const u = userEvent.setup();
+    const s = controlled();
+    fetchMock.mockResolvedValue(s.response);
+    render(<Chat />);
+    expect(region().textContent).toBe('');
+    expect(region().getAttribute('aria-live')).toBe('polite');
+    await u.type(box(), 'q{Enter}');
+    expect(region().textContent).toBe('Hush is answering');
+    await act(async () => s.push(meta));
+    await act(async () => s.push(token('Par')));
+    expect(region().textContent).toBe('Hush is answering');
+    await act(async () => s.push(token('tial')));
+    expect(region().textContent).toBe('Hush is answering');
+    await act(async () => s.push(done('Final answer')));
+    await act(async () => s.close());
+    expect(region().textContent).toBe('Final answer');
+    expect(screen.getByRole('region', { name: 'Conversation' })).toBeTruthy();
+    expect(screen.queryByRole('log')).toBeNull();
+  });
+
   it('sends by click and shows streamed then final content', async () => {
     const u = userEvent.setup();
     fetchMock.mockResolvedValue(sseResponse(meta, token('Hel'), token('lo'), done('Hello [S1]')));
@@ -115,7 +140,9 @@ describe('Chat (jsdom)', () => {
     await u.type(box(), 'q');
     await u.click(send());
     expect(screen.getByText('Thinking...')).toBeTruthy();
-    expect(box().disabled).toBe(true);
+    // T3: replaces `box().disabled === true`; the textarea is read-only so focus is kept.
+    expect(box().readOnly).toBe(true);
+    expect(box().getAttribute('aria-disabled')).toBe('true');
     expect(send().disabled).toBe(true);
 
     await act(async () => {
@@ -134,7 +161,32 @@ describe('Chat (jsdom)', () => {
     });
     expect(await screen.findByText('Final answer')).toBeTruthy();
     expect(screen.queryByText('Partial')).toBeNull();
-    expect(box().disabled).toBe(false);
+    // T3: replaces `box().disabled === false`.
+    expect(box().readOnly).toBe(false);
+    expect(box().hasAttribute('aria-disabled')).toBe(false);
+    expect(document.activeElement).toBe(box());
+  });
+
+  it('keeps focus in the textarea through the stream and ignores Enter while in flight', async () => {
+    const u = userEvent.setup();
+    const s = controlled();
+    fetchMock.mockResolvedValue(s.response);
+    render(<Chat />);
+    await u.type(box(), 'q{Enter}');
+    expect(document.activeElement).toBe(box());
+    await act(async () => {
+      s.push(meta);
+      s.push(token('Par'));
+    });
+    await u.keyboard('x{Enter}');
+    expect(document.activeElement).toBe(box());
+    expect(box().value).toBe('');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      s.push(done('Final'));
+      s.close();
+    });
+    expect(await screen.findByText('Final')).toBeTruthy();
     expect(document.activeElement).toBe(box());
   });
 
@@ -232,6 +284,7 @@ describe('Chat (jsdom)', () => {
     await u.type(box(), 'q{Enter}');
     expect(await screen.findByText('Something went wrong. Please try again.')).toBeTruthy();
     expect(screen.queryByText(SECRET, { exact: false })).toBeNull();
+    expect(region().textContent).not.toContain(SECRET);
   });
 
   it('on 429 shows seconds, disables Send and Retry, and re-enables after the timeout', async () => {
@@ -246,14 +299,16 @@ describe('Chat (jsdom)', () => {
     expect(screen.getByText(/Try again in 7 seconds/)).toBeTruthy();
     const retry = screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement;
     expect(retry.disabled).toBe(true);
-    expect(box().disabled).toBe(false); // input stays enabled during the wait
+    expect(box().readOnly).toBe(false);
+    expect(box().hasAttribute('aria-disabled')).toBe(false);
     expect(send().disabled).toBe(true);
 
     await act(async () => void vi.advanceTimersByTime(6999));
     expect(retry.disabled).toBe(true);
     await act(async () => void vi.advanceTimersByTime(1));
     expect(retry.disabled).toBe(false);
-    expect(box().disabled).toBe(false);
+    expect(box().readOnly).toBe(false);
+    expect(box().hasAttribute('aria-disabled')).toBe(false);
 
     await u.click(retry);
     await flush();
@@ -384,8 +439,10 @@ describe('Chat (jsdom)', () => {
       const alert = await screen.findByRole('alert');
       expect(alert.textContent).toContain('Get help now');
       expect(screen.getByRole('link', { name: 'Call 999' }).getAttribute('href')).toBe('tel:999');
-      expect(box().disabled).toBe(false);
+      expect(box().readOnly).toBe(false);
+      expect(box().hasAttribute('aria-disabled')).toBe(false);
       expect(document.activeElement).toBe(box());
+      expect(region().textContent).toBe('');
     });
 
     it('refusal shows the notice label and server text', async () => {
@@ -406,6 +463,7 @@ describe('Chat (jsdom)', () => {
       await u.type(box(), 'q{Enter}');
       expect(await screen.findByText('Something went wrong. Please try again.')).toBeTruthy();
       expect(screen.queryByText('hidden')).toBeNull();
+      expect(region().textContent).not.toContain('hidden');
     });
   });
 });
