@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { status } from '../lib/status';
 
 export default async function HomePage() {
@@ -8,6 +9,9 @@ export default async function HomePage() {
       <p className="text-sm text-neutral-500">
         {service}: {ok ? 'ok' : 'down'}
       </p>
+      <Link href="/my-data" className="text-sm underline">
+        My data
+      </Link>
     </main>
   );
 }

@@ -22,4 +22,12 @@ describe('HomePage', () => {
 
     expect(html).toContain('>api: down</p>');
   });
+
+  it('links to My data', async () => {
+    vi.mocked(status).mockResolvedValue({ ok: true, service: 'api' });
+
+    const html = renderToStaticMarkup(await HomePage());
+
+    expect(html).toContain('href="/my-data"');
+  });
 });

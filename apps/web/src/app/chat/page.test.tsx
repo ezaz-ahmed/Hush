@@ -8,4 +8,9 @@ describe('ChatPage', () => {
     expect(html).toContain('Hush chat');
     expect(html).not.toContain('<textarea');
   });
+
+  it('links to My data outside the consent gate', () => {
+    const html = renderToStaticMarkup(<ChatPage />);
+    expect(html).toContain('href="/my-data"');
+  });
 });
