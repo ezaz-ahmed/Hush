@@ -44,10 +44,15 @@ function Sources({ id, citations }: { id: string; citations: ChatCitation[] }) {
       >
         {citations.map((c, i) => (
           <li key={c.id} id={`src-${id}-${i + 1}`} className="scroll-mt-4">
-            <span className="font-medium">{c.title}</span>
-            <p className="line-clamp-3 text-neutral-600">{c.excerpt}</p>
+            <span className="wrap-anywhere font-medium">{c.title}</span>
+            <p className="line-clamp-3 wrap-anywhere text-neutral-600">{c.excerpt}</p>
             {c.url && (
-              <a href={c.url} target="_blank" rel="noopener noreferrer" className="underline">
+              <a
+                href={c.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-11 items-center underline"
+              >
                 View source
               </a>
             )}
@@ -62,7 +67,7 @@ function RefusalNotice({ content }: { content: string }) {
   return (
     <div className="rounded border border-amber-400 bg-amber-50 p-3">
       <p className="font-semibold text-amber-900">Hush can&apos;t answer this</p>
-      <p className="mt-1 whitespace-pre-wrap">{content}</p>
+      <p className="mt-1 whitespace-pre-wrap wrap-anywhere">{content}</p>
     </div>
   );
 }
@@ -71,15 +76,37 @@ function EmergencyNotice({ content }: { content: string }) {
   return (
     <div role="alert" className="rounded border-2 border-red-700 bg-red-50 p-3">
       <h2 className="font-semibold text-red-800">Medical emergency</h2>
-      <p className="mt-1 whitespace-pre-wrap">{content}</p>
+      <p className="mt-1 whitespace-pre-wrap wrap-anywhere">{content}</p>
       <a
         href={`tel:${EMERGENCY_NUMBER}`}
-        className="mt-2 inline-block rounded bg-red-700 px-4 py-2 text-lg font-semibold text-white"
+        className="mt-2 inline-flex min-h-11 items-center rounded bg-red-700 px-4 py-2 text-lg font-semibold text-white"
       >
         Call {EMERGENCY_NUMBER}
       </a>
     </div>
   );
+}
+
+// Pure, so it is unit tested without a DOM. Empty for emergencies: role="alert" announces those.
+export function announcement(state: ChatState): string {
+  const m = state.messages.findLast((x) => x.role === 'assistant');
+  if (!m) return '';
+  if (m.state === 'pending' || m.state === 'streaming') return 'Hush is answering';
+  if (m.state === 'error') return m.content;
+  if (m.kind === 'emergency') return '';
+  if (m.kind === 'refusal' || m.kind === 'no_answer') return `Hush can't answer this. ${m.content}`;
+  const citations = m.citations ?? [];
+  const text = splitCitations(m.content, citations)
+    .filter((p) => typeof p === 'string')
+    .join('')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .trim();
+  const n = citations.length;
+  if (!n) return text;
+  const count = `${n} ${n === 1 ? 'source' : 'sources'}`;
+  if (!text) return count;
+  return `${text}${/[.!?]$/.test(text) ? '' : '.'} ${count}`;
 }
 
 export type ChatViewProps = {
@@ -109,18 +136,24 @@ export function ChatView({
   };
 
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-2xl flex-col gap-4 p-4">
-      <div role="log" aria-live="polite" className="flex flex-1 flex-col gap-3">
+    <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 p-4">
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {announcement(state)}
+      </div>
+      <section aria-label="Conversation" className="flex flex-1 flex-col gap-3">
         {state.messages.map((m) =>
           m.role === 'user' ? (
-            <p key={m.id} className="self-end rounded bg-neutral-100 px-3 py-2 text-sm">
+            <p
+              key={m.id}
+              className="max-w-full self-end wrap-anywhere rounded bg-neutral-100 px-3 py-2 text-sm"
+            >
               {m.content}
             </p>
           ) : (
             <div
               key={m.id}
               aria-busy={m.state === 'streaming' || m.state === 'pending'}
-              className={`text-sm ${m.state === 'done' && m.kind === 'emergency' ? 'self-stretch' : 'self-start'}`}
+              className={`max-w-full text-sm ${m.state === 'done' && m.kind === 'emergency' ? 'self-stretch' : 'self-start'}`}
             >
               {m.state === 'pending' ? (
                 <p className="text-neutral-500">Thinking...</p>
@@ -131,7 +164,9 @@ export function ChatView({
               ) : (
                 <p
                   className={
-                    m.state === 'error' ? 'whitespace-pre-wrap text-red-600' : 'whitespace-pre-wrap'
+                    m.state === 'error'
+                      ? 'whitespace-pre-wrap wrap-anywhere text-red-600'
+                      : 'whitespace-pre-wrap wrap-anywhere'
                   }
                 >
                   {m.state === 'done' && m.kind === 'answer' ? (
@@ -149,7 +184,7 @@ export function ChatView({
                   type="button"
                   onClick={onRetry}
                   disabled={blocked}
-                  className="mt-1 text-sm underline disabled:opacity-50"
+                  className="mt-1 min-h-11 min-w-11 px-2 text-sm underline disabled:opacity-50"
                 >
                   Retry
                 </button>
@@ -157,7 +192,7 @@ export function ChatView({
             </div>
           ),
         )}
-      </div>
+      </section>
       <form onSubmit={submit} className="flex flex-col gap-2">
         <label htmlFor="chat-input" className="text-sm text-neutral-500">
           Your question
@@ -167,7 +202,10 @@ export function ChatView({
           value={input}
           ref={inputRef}
           maxLength={CHAT_MESSAGE_MAX}
-          disabled={inFlight}
+          // readOnly, not disabled: a disabled textarea drops focus, which screen-reader users lose.
+          readOnly={inFlight}
+          aria-disabled={inFlight || undefined}
+          aria-describedby="chat-hint"
           onChange={(e) => onInputChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -175,12 +213,15 @@ export function ChatView({
               onSubmit();
             }
           }}
-          className="rounded border border-neutral-300 p-2 text-sm"
+          className="rounded border border-neutral-300 p-2 text-base sm:text-sm"
         />
+        <p id="chat-hint" className="text-xs text-neutral-500">
+          Enter to send, Shift+Enter for a new line
+        </p>
         <button
           type="submit"
           disabled={blocked || !input.trim()}
-          className="self-end rounded bg-neutral-900 px-3 py-1 text-sm text-white disabled:opacity-50"
+          className="min-h-11 self-end rounded bg-neutral-900 px-3 py-1 text-sm text-white disabled:opacity-50"
         >
           Send
         </button>

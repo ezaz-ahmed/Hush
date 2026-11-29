@@ -15,8 +15,8 @@ const ERRORS: Record<Action, string> = {
   withdraw: "We couldn't withdraw your consent. Please try again.",
 };
 
-const button = 'rounded border border-neutral-400 px-3 py-1 text-sm disabled:opacity-50';
-const danger = 'rounded bg-red-700 px-3 py-1 text-sm text-white disabled:opacity-50';
+const button = 'min-h-11 rounded border border-neutral-400 px-3 py-1 text-sm disabled:opacity-50';
+const danger = 'min-h-11 rounded bg-red-700 px-3 py-1 text-sm text-white disabled:opacity-50';
 
 // Exported data lives only in the Blob until the browser saves it.
 function saveJson(data: unknown) {
@@ -106,7 +106,7 @@ export function MyData() {
           Your data is being deleted. You will need to agree to the privacy notice again to use the
           chat.
         </p>
-        <Link href="/" className="underline">
+        <Link href="/" className="inline-flex min-h-11 items-center underline">
           Back to home
         </Link>
       </div>

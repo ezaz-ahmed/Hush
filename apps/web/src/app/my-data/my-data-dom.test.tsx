@@ -169,6 +169,20 @@ describe('MyData delete', () => {
   });
 });
 
+describe('MyData tap targets', () => {
+  it('gives every button and the home link min-h-11', async () => {
+    route();
+    render(<MyData />);
+    const user = userEvent.setup();
+    await withdrawBtn();
+    await user.click(btn('Delete all my data'));
+    for (const b of screen.getAllByRole('button')) expect(b.className).toContain('min-h-11');
+    await user.click(btn('Yes, delete everything'));
+    const link = await screen.findByRole('link', { name: /home/i });
+    expect(link.className).toContain('min-h-11');
+  });
+});
+
 describe('MyData withdraw', () => {
   it('shows version and date plus the button for a current consent', async () => {
     route();

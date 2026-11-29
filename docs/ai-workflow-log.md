@@ -13,6 +13,13 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-11-29: #37 accessibility decisions and review catches (#37)
+
+- **Context:** #37 adds accessibility and mobile responsiveness to the chat, consent and my-data pages.
+- **Decision:** The polite live region announces the full answer (the user's choice). The input uses a `readOnly` textarea, not `disabled`, so focus is not lost while a reply streams. Because the live region is hidden from role queries, DOM tests use a per-file `configure({ defaultIgnore: 'script, style, [role="status"]' })` and query the region explicitly via `getByRole('status')`. Review caught that `break-words` alone does not stop shrink-wrapped flex bubbles overflowing (they needed `max-w-full` plus `wrap-anywhere`), and that the `disabled === false` assertions had become vacuous after the readOnly switch. The manual checklist (`docs/a11y-checklist.md`) is left to the user to run before merge.
+- **Verified by:** `chat.test.tsx`, `chat-dom.test.tsx`, `globals-css.test.ts`; review. The manual checklist has not been run.
+- **Source:** PR for #37
+
 ## 2026-11-29: #36 is web plus contract; deletion is queued, both buttons kept (#36)
 
 - **Context:** The `/my-data` page needs export, delete and withdraw, but no consent, export or delete endpoint or user identity exists yet (#41, #42, #47).

@@ -9,6 +9,16 @@ describe('ChatPage', () => {
     expect(html).not.toContain('<textarea');
   });
 
+  it('gives the My data link a 44px tap target', () => {
+    expect(renderToStaticMarkup(<ChatPage />)).toMatch(/<a[^>]*min-h-11[^>]*>My data/);
+  });
+
+  it('makes main a full-height flex column', () => {
+    const html = renderToStaticMarkup(<ChatPage />);
+    expect(html).toMatch(/<main[^>]*class="[^"]*min-h-dvh/);
+    expect(html).not.toContain('min-h-screen');
+  });
+
   it('links to My data outside the consent gate', () => {
     const html = renderToStaticMarkup(<ChatPage />);
     expect(html).toContain('href="/my-data"');
