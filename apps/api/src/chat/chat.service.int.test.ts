@@ -11,8 +11,10 @@ import { MockLlmProvider } from '../llm/mock-llm-provider.js';
 import { ANSWER_SYSTEM_PROMPT } from '../prompts/answer-prompt.js';
 import { NO_ANSWER_TEXT } from '../prompts/no-answer.js';
 import { retrieve } from '../retrieval/retrieve.js';
+import { redact, type PiiCategory } from '../redaction/redact.js';
 import { ANSWER_MAX_TOKENS, ChatService } from './chat.service.js';
 import { MessageRepository } from './message.repository.js';
+import { expectNoPii, PII, PII_MESSAGE } from './testing/pii-fixtures.js';
 
 // FakeEmbeddingProvider only passes the retrieval threshold when chunk text equals the query.
 const QUESTION = 'what is the clinic opening hours marker-7f3a';
@@ -31,9 +33,10 @@ describe('ChatService (real Postgres)', () => {
     svc: ChatService,
     conversationId: string,
     signal = new AbortController().signal,
+    message = QUESTION,
   ) => {
     const events: ChatEvent[] = [];
-    for await (const e of svc.handle(conversationId, QUESTION, signal)) {
+    for await (const e of svc.handle(conversationId, message, signal)) {
       expect(chatEventSchema.safeParse(e).success).toBe(true);
       events.push(e);
     }
@@ -65,6 +68,11 @@ describe('ChatService (real Postgres)', () => {
     if (!chunk) throw new Error('no chunk');
     documentId = doc.id;
     chunkId = chunk.id;
+  };
+
+  const setChunk = async (text: string) => {
+    const [vec] = await new FakeEmbeddingProvider().embed([text], 'document');
+    await testDb.db.update(chunks).set({ text, embedding: vec ?? [] });
   };
 
   beforeAll(async () => {
@@ -447,6 +455,133 @@ describe('ChatService (real Postgres)', () => {
       const logged = JSON.stringify(spies.flatMap((s) => s.mock.calls));
       expect(errorSpy).toHaveBeenCalled();
       expect(logged).not.toContain('marker-7f3a');
+    });
+
+    it('never logs raw PII, on the grounded and error paths', async () => {
+      await setChunk(redact(PII_MESSAGE).text);
+      const spies = [
+        vi.spyOn(Logger.prototype, 'log'),
+        vi.spyOn(Logger.prototype, 'warn'),
+        vi.spyOn(Logger.prototype, 'error'),
+        vi.spyOn(Logger.prototype, 'debug'),
+        vi.spyOn(console, 'log'),
+        vi.spyOn(console, 'error'),
+        vi.spyOn(console, 'warn'),
+      ];
+      for (const llm of [
+        new MockLlmProvider(['fine [S1]']),
+        new MockLlmProvider(() => new LlmError('boom')),
+        new MockLlmProvider(() => new TypeError('boom')),
+      ]) {
+        const svc = make(llm);
+        await run(svc, await svc.resolveConversation(userId), undefined, PII_MESSAGE);
+      }
+      expectNoPii(spies.flatMap((s) => s.mock.calls));
+    });
+  });
+
+  describe('redaction (rule 1)', () => {
+    const CUES: Record<PiiCategory, string> = {
+      EMAIL: 'Email',
+      PHONE: 'call',
+      NRIC: 'NRIC',
+      DOB: 'born on',
+      NAME: 'My name is',
+    };
+
+    // Seed the KB chunk with the redacted text so the fake embedder matches the redacted query.
+    const seedRedacted = (message: string) => setChunk(redact(message).text);
+
+    it('fixture sanity: redact catches every category and every PII value', () => {
+      const r = redact(PII_MESSAGE);
+      for (const c of Object.keys(PII) as PiiCategory[]) {
+        expect(r.counts[c], c).toBeGreaterThanOrEqual(1);
+      }
+      expectNoPii(r.text);
+    });
+
+    it('grounded path: embedder, LLM and stored rows get placeholders, never raw PII', async () => {
+      const redacted = redact(PII_MESSAGE).text;
+      await seedRedacted(PII_MESSAGE);
+      const embedder = new FakeEmbeddingProvider();
+      const llm = new MockLlmProvider(['Answer [S1].']);
+      const svc = make(llm, embedder);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, undefined, PII_MESSAGE);
+
+      expectNoPii(embedder.calls);
+      expectNoPii(llm.calls);
+      const rows = await stored(cid);
+      expectNoPii(rows);
+
+      expect(embedder.calls).toEqual([{ texts: [redacted], inputType: 'query' }]);
+      expect(llm.calls).toHaveLength(1);
+      const sent = JSON.stringify(llm.calls[0]);
+      for (const c of Object.keys(PII)) expect(sent).toContain(`[${c}_1]`);
+      expect(rows.find((r) => r.role === 'user')?.content).toBe(redacted);
+      expect(events.at(-1)).toMatchObject({ type: 'done', kind: 'answer' });
+    });
+
+    it.each(
+      (Object.entries(PII) as [PiiCategory, string[]][]).flatMap(([c, vs]) =>
+        vs.map((v) => [c, v] as const),
+      ),
+    )('%s %s alone never reaches the embedder or the LLM', async (category, value) => {
+      const message = `${CUES[category]} ${value}. ${QUESTION}`;
+      expect(redact(message).text).not.toContain(value); // detector precondition
+      await seedRedacted(message);
+      const embedder = new FakeEmbeddingProvider();
+      const llm = new MockLlmProvider(['ok [S1]']);
+      const svc = make(llm, embedder);
+      await run(svc, await svc.resolveConversation(userId), undefined, message);
+      expect(llm.calls).toHaveLength(1);
+      expectNoPii(embedder.calls);
+      expectNoPii(llm.calls);
+    });
+
+    it('no-answer path: embedder sees no raw PII, LLM not called, rows clean', async () => {
+      await testDb.db.delete(chunks);
+      const embedder = new FakeEmbeddingProvider();
+      const llm = new MockLlmProvider();
+      const svc = make(llm, embedder);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, undefined, PII_MESSAGE);
+      expectNoPii(embedder.calls);
+      expect(embedder.calls).toHaveLength(1);
+      expect(llm.calls).toEqual([]);
+      expectNoPii(await stored(cid));
+      expect(events.at(-1)).toMatchObject({ type: 'done', kind: 'no_answer' });
+    });
+
+    it('LlmError path: LLM input and stored rows clean, error carries a code only', async () => {
+      await seedRedacted(PII_MESSAGE);
+      const embedder = new FakeEmbeddingProvider();
+      const llm = new MockLlmProvider(() => new LlmError('boom'));
+      const svc = make(llm, embedder);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, undefined, PII_MESSAGE);
+      expect(llm.calls).toHaveLength(1);
+      expectNoPii(embedder.calls);
+      expectNoPii(llm.calls);
+      expectNoPii(await stored(cid));
+      expect(events.at(-1)).toEqual({ type: 'error', code: 'llm_unavailable' });
+    });
+
+    it('EmbeddingError path: recorded embedder input and stored rows clean', async () => {
+      const inputs: string[][] = [];
+      const failing: EmbeddingProvider = {
+        embed: (texts) => {
+          inputs.push([...texts]);
+          return Promise.reject(new EmbeddingError('down'));
+        },
+      };
+      const svc = make(new MockLlmProvider(), failing);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, undefined, PII_MESSAGE);
+      expect(inputs).toHaveLength(1);
+      expectNoPii(inputs);
+      expectNoPii(await stored(cid));
+      expect(events.at(-1)).toEqual({ type: 'error', code: 'llm_unavailable' });
     });
   });
 });

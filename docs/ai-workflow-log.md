@@ -13,6 +13,13 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-07: Redact once in `ChatService.handle` and store redacted text (#40)
+
+- **Context:** #40 wires the #38 redaction module into chat. We needed to decide where redaction runs and whether stored user messages keep the raw text.
+- **Decision:** `redact()` is the first statement of `ChatService.handle`. Storage, query embedding, the prompt and logs all come after it, so no caller can skip it. A branded `RedactedText` type was rejected because it would change the `retrieve` and prompt interfaces that ingestion shares. The user confirmed that stored user text is the redacted text, so history and the `/my-data` export show placeholders such as `[NAME_1]`. The placeholder mapping is discarded, and category counts are not logged yet. Guardrails (#49–#51) will see redacted text.
+- **Verified by:** integration tests that record every embedder and LLM call and every stored row on the grounded, no-answer and error paths, plus one test per PII value. Replacing the redact line with a passthrough fails 12 tests. Code, security and test reviews all gave GO.
+- **Source:** branch `40-apply-redaction-before-every-llm-and-embedding-call` (PR pending)
+
 ## 2026-12-07: #39 property tests and review findings in phone redaction (#39)
 
 - **Context:** #39 adds exhaustive redaction tests. Strengthened fast-check properties found an international-phone run-on that already existed on main: a number ending a sentence (`+44 ... 0958. 9123 4567`) swallowed `. ` and the next number, leaving digits behind. Review also caught a regression in the new full-width fold: a stray full-width digit next to an ASCII phone defeated the digit guards, so the number was no longer redacted.

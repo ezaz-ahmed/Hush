@@ -11,7 +11,7 @@ import { ChatService } from './chat.service.js';
 import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
 import { MessageRepository } from './message.repository.js';
 
-// Not imported into AppModule until redaction, consent and guardrails land (#40, #41, #49-#51).
+// Not imported into AppModule until consent and guardrails land (#41, #49-#51).
 @Module({
   imports: [
     DatabaseModule,

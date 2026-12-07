@@ -55,7 +55,7 @@ describe('app', () => {
     expect((await inject('/nope')).statusCode).toBe(404);
   });
 
-  it('POST /chat returns 404: chat is gated until redaction (#40), consent (#41) and guardrails (#49-#51) land', async () => {
+  it('POST /chat returns 404: chat is gated until consent (#41) and guardrails (#49-#51) land', async () => {
     const res = await app
       .getHttpAdapter()
       .getInstance()
