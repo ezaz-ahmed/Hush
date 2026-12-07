@@ -1,165 +1,161 @@
-# Spec: Exhaustive unit tests for PII redaction
+# Spec: Apply redaction before every LLM and embedding call
 
 ## Objective
 
-#38 built `redact()` (`apps/api/src/redaction/`) with a contract-level test suite. This ticket makes that suite **exhaustive**: a table per PII category covering every documented format and edge case, fast-check properties proving that no detected PII survives, and a false-positive corpus of realistic health text proving normal questions pass through unchanged. It is a test-only ticket: product code changes only when a test exposes a bug, and then under the rule below.
+CLAUDE.md rule 1: all user text goes through PII redaction before it reaches an LLM, embedding provider, tracing service or log. #38 built `redact()` and #39 tested it exhaustively, but nothing calls it yet. The chat pipeline sends the patient's message to Voyage (query embedding in `retrieve()`) and Anthropic (`buildAnswerPrompt` + `LlmProvider.stream`) as typed. This ticket puts `redact()` into the chat pipeline at one choke point, so neither provider, the database nor any log ever sees the raw text, and proves it with integration tests against recording provider mocks.
 
 Related tickets, kept out of scope here:
 
-| Ticket | Covers                                                       |
-| ------ | ------------------------------------------------------------ |
-| #40    | Wiring redaction into the chat pipeline, provider-mock test. |
-| #52    | Output check blocking answers that echo detected PII.        |
-| #68    | PII leakage evals (real model behaviour, `evals/`).          |
-| #73    | pino logging with field redaction.                           |
+| Ticket     | Covers                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------- |
+| #41        | Consent guard and identity on the chat controller.                                                      |
+| #45        | Field-level encryption of message content in `MessageRepository`.                                       |
+| #49 to #51 | Input classifier, emergency flow, refusal templates. Whichever of these lands last mounts `ChatModule`. |
+| #52        | Output check that blocks answers echoing detected PII (uses `Redaction.mapping`).                       |
+| #68        | PII leakage-rate evals.                                                                                 |
+| #73, #74   | pino logging with field redaction, tracing.                                                             |
 
-**Acceptance criteria (from issue #39):**
+**Acceptance criteria (from issue #40):**
 
-- [x] Table-driven tests for every PII type and edge case
-- [x] Property-based tests with fast-check (no detected PII survives)
-- [x] False-positive tests (normal health text left intact)
+- [ ] Redaction runs as a mandatory step in the chat pipeline
+- [ ] Applies to query embedding and LLM prompt
+- [ ] Integration test asserts the provider mock never receives raw PII
 
-**What exists today (checked in the code before this ticket, baseline 211 passing tests in `src/redaction`; now 493):**
+Added, with reason:
 
-| Category / area | Implementation (`redact.ts`, `nric.ts`)                                                                                     | Already covered in `redact.test.ts` / `nric.test.ts`                                                                                                                                                       |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| EMAIL           | Practical `local@domain.tld`, bounded; key lowercased.                                                                      | Basic, case reuse, second address, digits-in-email not a phone.                                                                                                                                            |
-| NRIC/FIN        | Strict `[STFGM]\d{7}[A-Z]` always (fail closed, not word-bounded); loose (any case, space/hyphen) only with valid checksum. | `isValidNric` vectors for S/T/F/G/M, wrong letter, prefix, length. `redact`: S and T only; strict bad checksum; embedded; loose valid/invalid; reuse across shapes.                                        |
-| PHONE           | SG 8 digits from 3/6/8/9 with optional `+65`/`(+65)`, 4+4 split; international `+` and 8-17 digits with separators.         | ~20 positive and negative cases incl. NBSP, en dash, `-`, `+1 415.555.0132`; documented 4+4 false positive.                                                                                                |
-| DOB             | Only after a birth cue (≤3 filler words, one newline); 6 date shapes.                                                       | ~15 positive shapes, ~9 negatives (dates without cue, ages, cue then non-date).                                                                                                                            |
-| NAME            | Strong / honorific / weak cue tiers, stopwords, denylist, connectors, initials, merging.                                    | ~90 cases: tiers, connectors, initials, whitespace, Unicode/NFC/zero-width, stopwords, merging, documented misses (`dr smith`, `Tell Sarah`) and `I'm Fine`.                                               |
-| Contract        | Placeholders, mapping (`PiiMapping` hides values), counts, typed-placeholder skipping.                                      | Empty input, unchanged text, 5 count keys, JSON/inspect/String hide values, typed placeholders, 6 hand-written mixed messages with a "no literal survives" check, no console calls, 21 ReDoS timing cases. |
+- [ ] The stored user message is the redacted text. Reason: the repository already documents this as the #40 decision (#28 spec, open question 5), the DB is a hosted third party (Neon) with no field encryption until #45, and keeping raw text anywhere would make the "no raw PII leaves the request" guarantee untestable.
+- [ ] No raw PII in any log line on the chat path, including error paths. Reason: rule 2; the existing "never logs message content" tests are extended with PII inputs.
 
-**Gaps this ticket fills:**
+**What exists today (checked in the code):**
 
-1. **No property-based tests**, and `fast-check` is not a dependency.
-2. **No false-positive corpus.** Negatives are scattered per category; there is no realistic health-FAQ suite.
-3. **Category tables are uneven**: missing cases include
-   - EMAIL: subdomains, uppercase TLD, `_`/`%`/`-` in local part, email in `<>`/`()`/quotes, trailing `.` or `,`, two emails touching punctuation, not-an-email (`a@b`, `@handle`, `user@localhost`).
-   - NRIC via `redact`: F, G and M prefixes, NRIC next to punctuation, lowercase strict-shape with bad checksum left alone.
-   - PHONE: every SG leading digit (3/6/8/9) and a rejected one (1/2/4/5/7), `+65` with each separator, international with brackets in other positions, phone at start/end of text and next to punctuation, reuse across `(+65)` / `+65-` / bare forms.
-   - DOB: each cue spelling (`DOB`, `D.O.B.`, `d.o.b`, `date of birth`, `birthday`, `birth date`, `born`) in mixed case, each date shape with 2- and 4-digit years, `Sept`/full month names, 4 filler words (rejected).
-   - NAME: each honorific (`Mr`, `Mrs`, `Ms`, `Miss`, `Prof`) not yet tested individually; documented case-sensitive misses (`DR Tan`, `I AM Tan`) pinned as known-miss tests.
-4. **Known limits from #38 marked "tracked in #39"** had no tests: bare `65` prefix (`6591234567`) and full-width digits for PHONE. Full-width digits are fixed (done); bare `65` is pinned as a known miss (see Decisions on earlier open questions).
+| Piece                                                               | State                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `redaction/redact.ts`                                               | `redact(input): Redaction` with `text`, `mapping` (a `PiiMapping` that prints and serialises as redacted), `counts`. Categories `EMAIL`, `PHONE`, `NRIC`, `DOB`, `NAME`. Pure, never throws, never logs.                                                                              |
+| `ChatController.post`                                               | Validates the body with `chatRequestSchema`, resolves the conversation, hijacks the reply, iterates `chat.handle(conversationId, body.message, signal)`. Passes the raw message.                                                                                                      |
+| `ChatService.handle(conversationId, message, signal)`               | The whole pipeline: `insertUserMessage(message)` → `meta` → `retrieve(db, embedder, message)` → (no chunks: no-answer) → `buildAnswerPrompt(message, found)` → `llm.stream` → citations → `finish`. Doc comment says "`message` must already be redacted (#40)"; nothing enforces it. |
+| `retrieve`, `buildAnswerPrompt`, `LlmProvider`, `EmbeddingProvider` | Each documents "input must already be redacted (rule 1)" and does not redact itself. #27 chose one upstream choke point over redacting in each.                                                                                                                                       |
+| `MessageRepository`                                                 | Doc comment: "The stored user text is the redacted text (#40). Plaintext at rest until #45." Stores whatever it is given.                                                                                                                                                             |
+| `MockLlmProvider`, `FakeEmbeddingProvider`                          | Both record every call (`calls`), so tests can inspect exactly what each provider received.                                                                                                                                                                                           |
+| `ChatModule`                                                        | Not imported into `AppModule`; `app.test.ts` asserts `POST /chat` is 404. Comment lists #40, #41, #49 to #51 as the gate.                                                                                                                                                             |
+| Logging                                                             | `ChatService` and `ChatController` log conversation id, error class, citation reason and masked ids only. Tests spy on Logger and console and assert a marker never appears.                                                                                                          |
 
 ## Decisions
 
-- **Extend and restructure the existing files, no parallel suite.** `redact.test.ts` is reorganised into one `describe` per category whose positive and negative cases are `it.each` tables, absorbing the current "review regressions" and "ship-check regressions" blocks into the category they test. Every existing case is kept (moved, not deleted or weakened). Moving cases is allowed; dropping one needs a stated reason in the PR.
-- **New files, beside the source:**
-  - `redact.property.test.ts`: fast-check properties.
-  - `redact.false-positive.test.ts`: health-text corpus.
-  - Shared fictional generators/fixtures stay inside the test files; no test helper module unless two files need the same arbitrary (then `redaction/test-arbitraries.ts`, test-only).
-- **Known misses are pinned, not hidden.** A documented limit gets a test asserting the current behaviour, named `known miss: ...` or `accepted false positive: ...`, so a change in either direction is visible.
-- **fast-check:** added as a devDependency of `@hush/api` because the issue asks for it. Checked: `fast-check` 4.11.0, last published 2026-11-27, actively maintained, no runtime dependencies to speak of, works with Vitest directly via `fc.assert`. Not `@fast-check/vitest` (a second package for sugar we don't need).
-- **Determinism (CLAUDE.md: tests must be deterministic).** Every `fc.assert` gets a fixed `seed` and `numRuns` (default 200 per property; keep the property file under ~2 s). On failure fast-check prints the seed and shrunk counterexample; the counterexample is then added as a fixed table case in `redact.test.ts` (regression test first) before any fix. No `Date.now()` or random seeds.
-- **Properties, defined precisely.** Generators produce _fictional_ PII that the detector is documented to catch, embedded in benign filler text drawn from a word list that contains no cue words, digits, `@`, `+` or capitalised words after cues:
-  1. **No detected PII survives (per category and mixed).** For generated `pii` values of one category (and a mix of all five), embedded at random positions in benign filler with a separating space or punctuation: `redact(s).text` contains none of the `pii` strings, and `counts[category]` equals the number of distinct normalised values.
-  2. **Mapping round-trips.** Replacing each placeholder in `text` by `mapping.get(placeholder)` reproduces the NFC-normalised, zero-width-stripped input exactly. (Test-local reconstruction, not a product `restore()`.)
-     Precondition: each value appears in one form only (the mapping keeps the first original string, so `91234567` and `９１２３４５６７` in one message cannot both restore). Companion property 2b: the same value repeated in identical form yields one placeholder (`counts[cat] === 1`) and round-trips exactly. Filler includes decomposed accents and U+200B, so the comparison is against the normalised input.
-  3. **Placeholders are well formed and one to one.** Every `[CATEGORY_n]` token in `text` is either a `mapping` key or was literally in the input; every `mapping` key appears in `text` and not in the input; `sum(counts) === mapping.size`.
-  4. **Benign text is untouched.** Filler text alone (generated from the safe word list plus numbers in non-PII shapes: doses `\d{1,3}(\.\d)? mg`, percentages, `HH:MM` times, years 2000-2030 without a cue) comes back identical with an empty mapping.
-  5. **Idempotence.** `redact(redact(s).text).text === redact(s).text` and the second call's mapping is empty.
-  6. **Never throws, bounded time.** `fc.string({ unit: 'binary', maxLength: CHAT_MESSAGE_MAX })` never throws (the ReDoS timing table stays the time bound).
-  - Generators: emails from `[a-z0-9._%+-]` locals and `example.com/.org/.sg`-style domains; NRICs built from `[STFGM]` + 7 digits + computed valid letter (loose and strict shapes) and strict shapes with any letter; SG phones from `[3689]\d{7}` in each documented format, international `+CC` forms; DOB as cue + optional filler + each date shape; NAME as cue + 1-4 capitalised words from a fictional name list (+ optional connector / initial). All values fictional (no real NRIC owners: generated numbers are synthetic and never stored).
-- **False-positive corpus.** About 60 realistic patient messages and clinic FAQ lines across the three service lines (hair loss, weight, sexual health), with doses (`5 mg`, `0.25 mg weekly`, `2.4 mg`), percentages, BMI/HbA1c, blood pressure `130/85`, clinic hours (`9am-6pm`, `8:30 - 17:30`), treatment dates without a birth cue, prices, weights/heights, durations, version-like numbers, ICD-style codes, and numbers that resemble phones or NRICs but are not PII-shaped (7 or 9 digits, leading 1/2/4/5/7, `1800 123 4567` hotline, NRIC-like without check letter). Each must come back unchanged with an empty mapping.
-  - Cases that _are_ currently redacted and that #38 accepted on purpose go in a separate `accepted false positives` table asserting today's output, with the #38 reasoning cited.
-- **Bugs found.** A genuine false positive or miss that contradicts #38's documented intent is a bug: write the failing regression test first, then fix in `redact.ts` / `nric.ts`. That makes the PR high-risk (redaction, rule 1): call it out in the PR description. Where intent is unclear, do not decide: list it under Open questions and pin current behaviour meanwhile.
+- **Choke point: the first statement of `ChatService.handle`.** `handle` is the pipeline, and every path to the embedder, the LLM and the DB goes through it. It takes the raw text and redacts before anything else runs:
 
-### Real false positives found while writing this spec (probe of ~25 health sentences)
+  ```ts
+  async *handle(conversationId: string, rawMessage: string, signal: AbortSignal) {
+    const { text: message } = redact(rawMessage); // rule 1: nothing below sees rawMessage
+    ...
+  ```
 
-| Input                                                                                       | Output today             | #38 status                                                         |
-| ------------------------------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------ |
-| `Reference 3000 4000 for ...`, `Results 6000 8000 ng`                                       | `[PHONE_1]`              | Accepted (4+4 digit pair fails closed).                            |
-| `My order number is 98765432.`                                                              | `... [PHONE_1].`         | Consistent with SG shape. Decided: accept, pin.                    |
-| `Lot T2024001A expires 2026-12`                                                             | `Lot [NRIC_1] ...`       | Accepted (strict shape always redacted).                           |
-| `I'm Hoping`, `I'm Interested`, `This is Urgent`, `This is Finasteride related`, `Mr Right` | `[NAME_1]`               | Accepted class (`I'm Fine`); denylist stays. Decided: accept, pin. |
-| `I was born in 1990s`                                                                       | `I was born in [DOB_1]s` | Not covered by #38. Decided: fix (word boundary).                  |
+  `rawMessage` is used on that line only; everything after it (`insertUserMessage`, `retrieve`, `buildAnswerPrompt`, logs) uses `message`, as today. The controller is unchanged and keeps passing `body.message`. So any caller of `handle` (the controller today, guardrails and evals later) gets redaction for free and cannot opt out. Redacting in the controller instead was rejected: a second caller of `handle` would skip it.
 
-Left intact already: doses, percentages, BMI, `130/85`, clinic hours, treatment dates, `1800 123 4567`, `Batch S1234567 lot`, `I am Concerned`, `I am On Wegovy`, `Born in Singapore`.
+- **No branded `RedactedText` type.** It would mean changing the signatures of `retrieve`, `buildAnswerPrompt` and the provider interfaces (also used by ingestion with KB content, which must not be redacted) for a guarantee the single choke point plus the integration test already give. Revisit if a second pipeline that takes user text appears.
+- **`redact` is called directly, not injected.** It is a pure function with no dependencies (#38 decision). Tests exercise the real redactor, which is what the privacy guarantee needs.
+- **The mapping is dropped.** Only `text` is used. `mapping` is not stored, logged, passed on or kept past the call. #52 will need it for the output echo check and can widen the destructuring then. No `restore()`: the answer reaches the patient with any placeholders the model wrote (#38 decision).
+- **Placeholders are numbered per message.** The prompt is single-turn (#28), so cross-message stability buys nothing yet.
+- **Stored user message = redacted text** (see acceptance criteria). Consequence: conversation history, the `/my-data` export (#36) and anything reading `messages` later show `[NAME_1]` etc. where the patient typed PII. Accepted for privacy; flagged in open questions.
+- **Redaction counts are not logged or stored in this ticket.** `counts` is safe to log under rule 2 (categories and numbers only), but no consumer needs it yet and there is no column for it. #73 (structured logging) or #68 (evals) can add a `categories=` field.
+- **Typed placeholder lookalikes** (`[EMAIL_1]` typed by the patient) are plain text: nothing here reads `mapping` keys out of text, so nothing to do.
+- **Length:** validation stays on the raw input (`CHAT_MESSAGE_MAX`). Redacted text can be slightly longer (`a@b.co` → `[EMAIL_1]`); no re-validation, the prompt has ample room.
+- **Doc comments updated** to say redaction happens in `handle`: `ChatService.handle`, `chat.module.ts` (drop #40 from the gate list), the `app.test.ts` test name, and CLAUDE.md's "Built today" paragraph. `retrieve`, `buildAnswerPrompt` and the provider interfaces keep their "must already be redacted" contract.
 
-**Out of scope:** wiring into chat or providers (#40); output echo check (#52); evals (#68); new PII categories (addresses, postcodes, cards, passports, MRNs, URLs); changing detection scope (all-dates DOB, name library); coverage thresholds in CI config.
+**Out of scope:** mounting `ChatModule` in `AppModule` (waits for #41 and #49 to #51); consent (#41); encryption at rest (#45); guardrails (#49 to #51; they will plug into `handle` after the redact line and see redacted text); output PII-echo check (#52); leakage evals (#68); structured logging and tracing (#73, #74); new PII categories or detector changes (#38/#39 territory); conversation history in the prompt.
 
 ## Risk
 
-Test-only by default, so low runtime risk. It becomes **high-risk (redaction, rule 1)** the moment a bug fix touches `redact.ts` or `nric.ts`: regression test first, PR description calls it out, and every existing test must still pass unchanged. Risks: flaky properties (mitigated by fixed seeds), generators that produce text the module is documented not to catch and so "fail" spuriously (mitigated by generating only documented shapes and pinning limits separately), and the restructure silently dropping a case (mitigated by comparing test counts before/after: the reorganised suite must have at least the 211 baseline tests).
+**High-risk under CLAUDE.md (redaction, rule 1).** Tests are written first and the PR calls it out. What can go wrong:
+
+- A path reaches a provider or the DB with raw text. Mitigation: one choke point at the top of `handle`; integration tests inspect every call each recording mock received, and every stored row, for every PII category, on the grounded, no-answer and error paths.
+- A test that passes because the fixture holds no detectable PII. Mitigation: the test first asserts `redact(fixture).counts` is non-zero for every category it claims to cover.
+- Heuristic misses (#38 known limits, e.g. names without a cue) still leak. Not fixable here; the tests use formats the redactor catches, and #68 measures real leakage. The PR states this.
+- Retrieval quality drops slightly when PII-like non-PII is redacted (`I'm Fine`, `3000-4000 IU`). Accepted (#38/#39). `pnpm eval` does not exist yet, so no before/after numbers; say so in the PR.
 
 ## Design
 
 ### Files
 
-| File                                                         | Change                                                                             |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `apps/api/package.json`, `pnpm-lock.yaml`                    | Add `fast-check` (exact version, like other devDependencies) to `devDependencies`. |
-| `apps/api/src/redaction/redact.test.ts`                      | Restructure into per-category tables; add the gap cases and known-miss pins.       |
-| `apps/api/src/redaction/nric.test.ts`                        | Small additions only if gaps found (e.g. lowercase loose vectors for each prefix). |
-| `apps/api/src/redaction/redact.property.test.ts` (new)       | Properties 1-6, fixed seeds.                                                       |
-| `apps/api/src/redaction/redact.false-positive.test.ts` (new) | Health-text corpus and accepted false positives table.                             |
-| `apps/api/src/redaction/redact.ts`, `nric.ts`                | Two decided fixes: full-width phone digits, DOB year word boundary (test first).   |
+| File                                              | Change                                                                                                                             |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/api/src/chat/chat.service.ts`               | `handle(conversationId, rawMessage, signal)`: first statement `const { text: message } = redact(rawMessage)`; doc comment updated. |
+| `apps/api/src/chat/chat.service.int.test.ts`      | New `describe('redaction (rule 1)')` block (see testing strategy); PII input added to the "never logs" test.                       |
+| `apps/api/src/chat/chat.int.test.ts`              | One HTTP-level test: PII message through `POST /chat`, both mocks and the stored row checked; PII added to the "never logs" test.  |
+| `apps/api/src/chat/testing/pii-fixtures.ts` (new) | Fictional PII values per category and messages built from them, shared by both int test files.                                     |
+| `apps/api/src/chat/chat.module.ts`                | Comment: gate is now #41, #49 to #51.                                                                                              |
+| `apps/api/src/app.test.ts`                        | Test name: drop "redaction (#40)". Assertion unchanged (still 404).                                                                |
+| `CLAUDE.md`                                       | "Built today": chat module redacts user text before embedding, prompting and storage; still unmounted until #41 and #49 to #51.    |
 
-No env var, migration, endpoint or shared-schema change.
+No new dependency, env var, migration, endpoint or shared-schema change. `ChatController` is unchanged.
 
 ### Code style
 
 ```ts
-import fc from 'fast-check';
+// pii-fixtures.ts: fictional values only; each must be caught by redact() (asserted in the test)
+export const PII = {
+  EMAIL: ['jane.tan@example.com'],
+  PHONE: ['+65 9123 4567', '+44 20 7946 0958'],
+  NRIC: ['S1234567D'],
+  DOB: ['3 March 1990'],
+  NAME: ['Tan Wei Ming', 'Sarah Lim'],
+} satisfies Record<PiiCategory, string[]>;
 
-const RUN = { seed: 0x39, numRuns: 200 } as const; // fixed: CI must be deterministic
-
-it('no generated SG phone survives in benign text', () => {
-  fc.assert(
-    fc.property(fc.array(sgPhone, { minLength: 1, maxLength: 3 }), filler, (phones, words) => {
-      const r = redact(embed(words, phones));
-      for (const p of phones) expect(r.text).not.toContain(p);
-    }),
-    RUN,
-  );
-});
+export const PII_MESSAGE =
+  `My name is Tan Wei Ming, born on 3 March 1990, NRIC S1234567D. ` +
+  `Email jane.tan@example.com or call +65 9123 4567 / +44 20 7946 0958. ` +
+  `Dr Sarah Lim said to ask: what is the clinic opening hours marker-7f3a`;
 ```
 
 ## Commands
 
 ```bash
-pnpm --filter @hush/api add -D --save-exact fast-check
-pnpm --filter @hush/api exec vitest run --project unit src/redaction
+pnpm --filter @hush/api exec vitest run --project unit src/app.test.ts
+pnpm --filter @hush/api exec vitest run --project int src/chat   # needs Docker
+pnpm test:int
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
 ## Testing strategy
 
-Vitest `unit` project, beside the source, fictional data only (`example.com` domains, synthetic NRICs, `9123 4567`-style numbers, invented names). Table-driven (`it.each`) for every category; fast-check for the guarantees; a corpus file for false positives. The reorganised suite must contain every pre-existing case (test count ≥ 211 before additions).
+Tests first. The pipeline needs Postgres (`retrieve` queries pgvector), so pipeline tests are Testcontainers integration tests (`startTestDb`), matching the existing `chat.service.int.test.ts` and `chat.int.test.ts`. Unit-level coverage of detection is the existing `redaction/*.test.ts` suite from #38/#39. Mocks: `MockLlmProvider` and `FakeEmbeddingProvider`, which record calls. Fictional data only.
+
+"Contains no raw PII" means: for every value in `PII` (and, for phones, its digits-only form), `JSON.stringify(<recorded thing>)` does not contain it, case-insensitive.
+
+**`chat.service.int.test.ts`, `describe('redaction (rule 1)')`:**
+
+- **Fixture sanity:** `redact(PII_MESSAGE).counts` is at least 1 for every `PiiCategory`, and `redact(PII_MESSAGE).text` contains no `PII` value. (Guards against a fixture that tests nothing.)
+- **Grounded path, all categories in one message:** seed a chunk whose text is `redact(PII_MESSAGE).text` (so `FakeEmbeddingProvider` passes the threshold on the redacted query and the LLM is actually called); run `handle(cid, PII_MESSAGE)`. Assert: the embedder received exactly one `query` call, equal to the redacted text, with no raw PII; the LLM received exactly one call whose `system` and `messages` contain no raw PII and do contain `[EMAIL_1]`, `[PHONE_1]`, `[NRIC_1]`, `[DOB_1]`, `[NAME_1]`; the stored user row's `content` equals the redacted text; no stored row contains raw PII; the stream ends in `done`.
+- **Each category on its own** (`it.each` over `PiiCategory`, a short message with that category's values): embedder and LLM calls contain none of them.
+- **No-answer path** (nothing seeded passes the threshold): embedder call has no raw PII; LLM not called; stored rows have no raw PII.
+- **Error paths:** with an LLM that throws `LlmError`, and an embedder that throws `EmbeddingError` after recording its input: recorded inputs and stored rows have no raw PII; the `error` event carries a code only.
+- **Never logs:** the existing "never logs message content" test also runs `PII_MESSAGE` through the grounded and error paths and asserts no `PII` value appears in any Logger or console call.
+- Existing tests stay green unchanged (`QUESTION` has no PII, so `redact` returns it as is).
+
+**`chat.int.test.ts` (real Fastify):**
+
+- `POST /chat` with `{ message: PII_MESSAGE }` (chunk seeded with the redacted text): 200 SSE ending in `done`; the overridden `MockLlmProvider` and `FakeEmbeddingProvider` instances received no raw PII; the stored user row is the redacted text. This proves the controller path cannot bypass the choke point.
+- The existing "never logs" test also posts `PII_MESSAGE`.
+
+`chat.int.test.ts` currently builds `FakeEmbeddingProvider` inline in `build()`; keep a reference to it so the test can read `calls`.
 
 ## Boundaries
 
-- Always: fixed seeds; fictional PII; keep every existing case; pin documented limits with a named test; regression test before any product fix.
-- Ask first: any change to detection intent (growing the weak-cue denylist, treating 8-digit order numbers differently, catching `65xxxxxxxx`, full-width handling beyond PHONE); any dependency beyond `fast-check`.
-- Never: weaken, skip or delete a failing test to go green; real PII in fixtures; touch chat wiring or other modules; log matched values in test output (`expect` messages may show synthetic values only).
+- Always: tests first; fictional PII only; redaction as the first statement of `handle`; assert fixtures are actually detected; log ids and categories only.
+- Ask first: storing or logging the mapping or counts; changing provider or `retrieve` signatures; changing `redact()` detectors; mounting `ChatModule`.
+- Never: pass `rawMessage` anywhere past the redact line; persist, log or send the mapping; put real PII in tests; weaken or skip an existing test; mount `ChatModule` in `AppModule`.
 
 ## Success criteria
 
-- `pnpm lint && pnpm typecheck && pnpm test && pnpm build` pass.
-- Each category in `redact.test.ts` has positive and negative `it.each` tables covering the gap list above.
-- `redact.property.test.ts` implements properties 1-6 with fixed seeds and passes repeatably.
-- `redact.false-positive.test.ts` has ≥ 50 health-text cases passing unchanged plus the accepted-false-positive table.
-- Full-width PHONE digits redacted and `born in 1990s` left intact, each with a regression test written first.
-- Known limits from #38 (bare `65` prefix, case-sensitive honorific/weak cues, no-cue names) are pinned by named tests.
-- PR notes: test-only or high-risk (if `redact.ts`/`nric.ts` changed), fast-check added and why, open-question outcomes.
-
-## Decisions on earlier open questions
-
-All four decided by the user before build.
-
-1. **Decided: 8-digit numbers starting 3/6/8/9 that are not phones** (`order number 98765432`) keep being redacted (fail closed, like the 4+4 case). Pinned as `accepted false positive: ...` in the accepted table.
-2. **Decided: full-width digits are FIXED; bare `65` prefix is NOT.**
-   - `９１２３４５６７` (and full-width `+`, `＋６５ ９１２３ ４５６７`) must be redacted as PHONE. High-risk change in `redact.ts`: failing test first, call out in the PR.
-   - Fold set: full-width digits and `＋－．（）`. Two passes: plain ASCII first (so a stray full-width digit beside an ASCII number cannot defeat the `(?<!\d)`/`(?!\d)` guards), then the folded copy with the ASCII matches masked; both share one placeholder table and are replaced in document order.
-   - Run-on fix: the international branch no longer accepts a `.` followed by whitespace inside a number, so `+44 20 7946 0958. 9123 4567` is two phones (found by property 1; the SG branch has no dot separator and was unaffected). Known miss, accepted to stop sentence run-on leaks: formats with a dot followed by whitespace inside the number, e.g. `+1. 415 555 0132`.
-   - Constraint: matching may run on a folded copy (full-width digits and `＋－．（）` to ASCII), but the fold must be same-length (one code unit in, one out) so offsets stay valid. `mapping` must hold the **original full-width string**, never the folded one; the redacted `text` must keep every non-matched character exactly as input (no NFKC on the whole text, no changes to non-digit text such as full-width letters or punctuation). The same value in full-width and ASCII form reuses one placeholder (key from folded digits). The property 2 round-trip must still hold.
-   - `6591234567` stays unredacted: pinned as `known miss: ...` (too ambiguous with other 10-digit numbers).
-3. **Decided: `born in 1990s` is FIXED** (implemented as `(?![a-z])` after a bare year, not `\b`, so `born in 1990_` is still redacted; a year glued to a letter, `born 1990in`, is a known miss; `born 1/2/1990s` gives `born [DOB_1]s`, pinned). A decade is left alone (`born in 1990s` unchanged, not `[DOB_1]s`). High-risk change in `redact.ts`: failing test first, call out in the PR. `born 1990`, `born in 1990.` and `born in 1990,` stay redacted.
-4. **Decided: weak/honorific name cues** (`I'm Hoping`, `I'm Interested`, `This is Urgent`, `This is Finasteride related`, `Mr Right`) keep redacting. Pinned in the accepted false positives table; `WEAK_NOT_NAME` is not grown.
-
-Both fixes (2, 3) make this PR high-risk (redaction, rule 1). The "Ask first" boundary above is satisfied for exactly these two changes and nothing else.
+- `pnpm lint && pnpm typecheck && pnpm test && pnpm build` and `pnpm test:int` pass.
+- Every case in the testing strategy has a test, and the new redaction tests fail if the redact line is removed (check once by hand during the build).
+- `ChatService.handle` redacts before any DB write, embedding or LLM call; nothing after the redact line references the raw message.
+- `POST /chat` still returns 404 in `AppModule`.
+- The PR notes: high-risk (redaction, rule 1); stored user text is redacted; mapping dropped and counts not logged; #38 heuristic limits still apply; no eval numbers because `pnpm eval` does not exist yet.
 
 ## Open questions
 
-None.
+None blocking. Decided here, change before the build if you disagree:
+
+1. **Store redacted text, not raw.** The patient's own history and `/my-data` export will show placeholders. The alternative (raw text stored, encrypted by #45) would keep a faithful record for the patient but means raw PII sits in Neon in plaintext until #45 lands.
+2. **Redaction counts are not logged** in this ticket (left for #73 / #68).
+3. **Guardrails (#49 to #51) will see redacted text.** Fine for emergency, diagnosis and dosage cues (none are PII categories), but those tickets should confirm their classifier works on placeholdered input.

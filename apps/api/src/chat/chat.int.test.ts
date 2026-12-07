@@ -16,8 +16,10 @@ import { FakeEmbeddingProvider } from '../embedding/fake-embedding-provider.js';
 import { LlmError, type LlmProvider, type LlmRequest } from '../llm/llm-provider.js';
 import { MockLlmProvider } from '../llm/mock-llm-provider.js';
 import { NO_ANSWER_TEXT } from '../prompts/no-answer.js';
+import { redact } from '../redaction/redact.js';
 import { ChatModule } from './chat.module.js';
 import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { expectNoPii, PII_MESSAGE } from './testing/pii-fixtures.js';
 import { TestUserGuard } from './testing/test-user.guard.js';
 
 // FakeEmbeddingProvider only passes the retrieval threshold when chunk text equals the query.
@@ -40,6 +42,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
   let app: NestFastifyApplication;
   let userId: string;
   let otherUserId: string;
+  let embedder: FakeEmbeddingProvider;
 
   const build = async (provider: LlmProvider) => {
     // Own pool: DatabaseModule ends it on close, and testDb.stop() ends the shared one.
@@ -47,6 +50,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
       client: new Pool({ connectionString: testDb.db.$client.options.connectionString }),
       schema,
     });
+    embedder = new FakeEmbeddingProvider();
     const moduleRef = await Test.createTestingModule({
       imports: [
         ConfigModule.forRoot({
@@ -61,7 +65,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
       .overrideProvider(LLM_PROVIDER)
       .useValue(provider)
       .overrideProvider(EMBEDDING_PROVIDER)
-      .useValue(new FakeEmbeddingProvider())
+      .useValue(embedder)
       .compile();
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
     app.useGlobalGuards(new TestUserGuard());
@@ -141,6 +145,31 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     const stored = await rows(cid);
     expect(stored.map((r) => r.role).sort()).toEqual(['assistant', 'user']);
     expect(stored.find((r) => r.role === 'assistant')?.promptVersion).toBe('answer-v1');
+  });
+
+  it('never sends raw PII to the embedder or LLM, or stores it (rule 1)', async () => {
+    const redacted = redact(PII_MESSAGE).text;
+    const [doc] = await testDb.db.select().from(documents);
+    const [vec] = await new FakeEmbeddingProvider().embed([redacted], 'document');
+    await testDb.db.insert(chunks).values({
+      documentId: doc?.id ?? '',
+      text: redacted,
+      headingPath: ['H1'],
+      embedding: vec ?? [],
+    });
+    await app.close();
+    const mock = new MockLlmProvider(['Open 9 to 5 ', '[S1].']);
+    await build(mock);
+    const res = await post({ message: PII_MESSAGE });
+    expect(res.statusCode).toBe(200);
+    const events = parseSse(res.body);
+    expect(events.at(-1)).toMatchObject({ type: 'done', kind: 'answer' });
+    const cid = events[0]?.type === 'meta' ? events[0].conversationId : '';
+    const stored = await rows(cid);
+    expect(stored.find((r) => r.role === 'user')?.content).toBe(redacted);
+    expect(embedder.calls).toHaveLength(1);
+    expect(mock.calls).toHaveLength(1);
+    expectNoPii([embedder.calls, mock.calls, stored]);
   });
 
   it('cites in first-use order, in done and in the stored row', async () => {
@@ -353,11 +382,15 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
       vi.spyOn(console, 'warn'),
     ];
     await post({ message: QUESTION });
+    await post({ message: PII_MESSAGE });
     await post({ message: QUESTION + ' ', bad: 'marker-7f3a' });
     await app.close();
     await build(new MockLlmProvider(() => new TypeError('marker-7f3a leaked')));
     await post({ message: QUESTION });
+    await post({ message: PII_MESSAGE });
     expect(errorSpy).toHaveBeenCalled();
-    expect(JSON.stringify(spies.flatMap((s) => s.mock.calls))).not.toContain('marker-7f3a');
+    const logged = JSON.stringify(spies.flatMap((s) => s.mock.calls));
+    expect(logged).not.toContain('marker-7f3a');
+    expectNoPii(logged);
   });
 });

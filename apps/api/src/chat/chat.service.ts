@@ -5,6 +5,7 @@ import { EmbeddingError, type EmbeddingProvider } from '../embedding/embedding-p
 import { LlmError, type LlmProvider } from '../llm/llm-provider.js';
 import { buildAnswerPrompt, type AnswerSource } from '../prompts/answer-prompt.js';
 import { NO_ANSWER_TEXT, NO_ANSWER_VERSION } from '../prompts/no-answer.js';
+import { redact } from '../redaction/redact.js';
 import { retrieve, type RetrievedChunk } from '../retrieval/retrieve.js';
 import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
 import { checkCitations } from './citations.js';
@@ -38,15 +39,18 @@ export class ChatService {
 
   /**
    * Pipeline: store user message, meta, retrieve, (no chunks: fixed no-answer, no LLM), prompt,
-   * stream, check citations, store assistant message, done. `message` must already be redacted
-   * (#40). On abort it returns silently. Failures after `meta` become an `error` event carrying
-   * a code only; logs carry the conversation id and error class, never content (rule 2).
+   * stream, check citations, store assistant message, done. Redacts the raw message first: this is
+   * the single choke point (rule 1), so storage, embedding and the prompt only see the redacted
+   * text, and the placeholder mapping is discarded. On abort it returns silently. Failures after
+   * `meta` become an `error` event carrying a code only; logs carry the conversation id and error
+   * class, never content (rule 2).
    */
   async *handle(
     conversationId: string,
-    message: string,
+    rawMessage: string,
     signal: AbortSignal,
   ): AsyncGenerator<ChatEvent> {
+    const { text: message } = redact(rawMessage); // rule 1
     try {
       const userMessageId = await this.messages.insertUserMessage(conversationId, message);
       yield { type: 'meta', conversationId, userMessageId };
