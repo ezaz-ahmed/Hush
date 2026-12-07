@@ -39,6 +39,7 @@
     "@testcontainers/postgresql": "12.2.1",
     "@types/pg": "8.23.1",
     "drizzle-kit": "0.31.11",
+    "fast-check": "4.11.0",
     "unplugin-swc": "2.0.0"
   }
 }

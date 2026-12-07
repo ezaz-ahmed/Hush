@@ -67,16 +67,53 @@ const detectNric: Detector = (text, state) =>
 
 // SG: optional +65 / (+65), 8 digits from 3/6/8/9, optional 4+4 split. International: `+` then 8-17 digits
 // with single space (incl. non-breaking), dot, hyphen, en dash or bracket separators (SG split also allows
-// ` - `). Digit lookarounds stop it eating into longer runs.
+// ` - `). A dot followed by whitespace ends the number (`+44 20 7946 0958. 9123 4567` is two). Digit
+// lookarounds stop it eating into longer runs.
 const PHONE =
-  /(?<!\d)(?:(?:\(?\+65\)?[\p{Zs}\u2013-]?)?[3689]\d{3}(?:\p{Zs}[\u2013-]\p{Zs}|[\p{Zs}\u2013-]?)\d{4}|\+(?:\d[\p{Zs}().\u2013-]{0,2}){7,16}\d)(?!\d)/gu;
+  /(?<!\d)(?:(?:\(?\+65\)?[\p{Zs}\u2013-]?)?[3689]\d{3}(?:\p{Zs}[\u2013-]\p{Zs}|[\p{Zs}\u2013-]?)\d{4}|\+(?:\d(?:\.(?!\p{Zs})|[\p{Zs}()\u2013-]){0,2}){7,16}\d)(?!\d)/gu;
 
-const detectPhone: Detector = (text, state) =>
-  text.replace(PHONE, (m) => {
-    const digits = m.replace(/\D/g, '');
-    const key = /^\(?\+65/.test(m) ? digits.slice(2) : digits;
-    return placeholderFor(state, 'PHONE', key, m);
-  });
+// Full-width digits, `+`, `-`, `.`, `(` and `)` to ASCII, one UTF-16 unit each, so indices in the folded copy match the original.
+const FULL_WIDTH_PUNCT: Record<string, string> = {
+  '\uFF0B': '+',
+  '\uFF0D': '-',
+  '\uFF0E': '.',
+  '\uFF08': '(',
+  '\uFF09': ')',
+};
+const foldWidth = (s: string) =>
+  s.replace(
+    /[\uFF10-\uFF19\uFF0B\uFF0D\uFF0E\uFF08\uFF09]/g,
+    (c) => FULL_WIDTH_PUNCT[c] ?? String.fromCharCode(c.charCodeAt(0) - 0xff10 + 48),
+  );
+
+const phoneKey = (m: string) => {
+  const digits = m.replace(/\D/g, '');
+  return /^\(?\+65/.test(m) ? digits.slice(2) : digits;
+};
+
+// Two passes: plain ASCII first (so a stray full-width digit beside an ASCII number cannot defeat the digit
+// guards), then the folded copy with the ASCII matches masked. Matches are replaced in document order, sharing
+// `state`, and slice the original so non-digit text and `mapping` stay byte-identical.
+const detectPhone: Detector = (text, state) => {
+  const found = [...text.matchAll(PHONE)].map((m) => ({ at: m.index, m: m[0] }));
+  let masked = '';
+  let last = 0;
+  for (const { at, m } of found) {
+    masked += text.slice(last, at) + '#'.repeat(m.length);
+    last = at + m.length;
+  }
+  masked += text.slice(last);
+  for (const f of foldWidth(masked).matchAll(PHONE)) found.push({ at: f.index, m: f[0] });
+  found.sort((x, y) => x.at - y.at);
+  let out = '';
+  let pos = 0;
+  for (const { at, m } of found) {
+    const original = text.slice(at, at + m.length);
+    out += text.slice(pos, at) + placeholderFor(state, 'PHONE', phoneKey(m), original);
+    pos = at + m.length;
+  }
+  return out + text.slice(pos);
+};
 
 // DOB only counts after a birth cue: ordinary medical dates and ages stay. Known miss: date before the cue.
 // Up to 3 letter-only filler words (`born on`, `birthday is on`) sit between cue and date, matched lazily so
@@ -88,7 +125,7 @@ const DOB_DATE = [
   `\\d{1,2}(?:st|nd|rd|th)?[ -](?:of )?${MONTH}\\.?,?[ -]\\d{2,4}`,
   `${MONTH}\\.? \\d{1,2}(?:st|nd|rd|th)?,? \\d{4}`,
   `${MONTH}\\.?,? \\d{4}`,
-  '(?:19|20)\\d{2}',
+  '(?:19|20)\\d{2}(?![a-z])',
 ].join('|');
 const DOB = new RegExp(
   `(\\b(?:born|d\\.?o\\.?b\\b\\.?|date of birth|birthday|birth date)[ \\t:,=-]{0,3}(?:\\r?\\n[ \\t]{0,3})?(?:[a-z]{1,10}[ \\t:,=-]{1,3}){0,3}?)(?<!\\d)(${DOB_DATE})(?!\\d)`,
@@ -271,11 +308,15 @@ const detectName: Detector = (text, state) => {
  * Accepted PHONE false positives (fail closed, tracked in the #39 false-positive suite): any 4+4 digit pair
  * starting 3/6/8/9 reads as an SG number (`Vitamin D 3000-4000 IU`, `walk 8000 9000 steps`).
  *
- * Known limits of PHONE: a bare `65` prefix with no separator (`6591234567`) is not redacted, and full-width
- * digits are not caught (both tracked in #39).
+ * PHONE runs an ASCII pass first, then a pass on a same-length copy folded from full-width digits and
+ * `＋－．（）`, so both forms redact and share one placeholder. Known misses: a bare `65` prefix with no
+ * separator (`6591234567`), full-width NRIC and DOB, and Arabic-Indic or mathematical digits. A dot followed
+ * by whitespace ends an international number, so `+1. 415 555 0132` is a known miss (accepted: it stops
+ * sentence run-on leaks). Mixed-width numbers leave the full-width part behind (`+６５ 9123 4567`,
+ * `+1 415 555 01３２`).
  *
  * Known limits of NAME (heuristic, accepted): honorific and weak cues are case-sensitive (`DR Tan`,
- * `i'm Tan`, `I AM Tan` are missed; strong cues ignore case), names with no cue (`Tell Sarah I'm unwell`, a name
+ * `I AM Tan` are missed; strong cues ignore case), names with no cue (`Tell Sarah I'm unwell`, a name
  * signed at the end), lowercase names after weak cues or honorifics, and names in non-Latin scripts
  * are not caught. Weak cues redact some capitalised non-names (`I'm Fine` gives `I'm [NAME_1]`):
  * that costs a little answer quality and leaks nothing. Words over 30 letters, or with more than 3

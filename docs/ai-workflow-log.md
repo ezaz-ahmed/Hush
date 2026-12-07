@@ -13,6 +13,13 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-07: #39 property tests and review findings in phone redaction (#39)
+
+- **Context:** #39 adds exhaustive redaction tests. Strengthened fast-check properties found an international-phone run-on that already existed on main: a number ending a sentence (`+44 ... 0958. 9123 4567`) swallowed `. ` and the next number, leaving digits behind. Review also caught a regression in the new full-width fold: a stray full-width digit next to an ASCII phone defeated the digit guards, so the number was no longer redacted.
+- **Decision:** `detectPhone` runs the original ASCII pass first, then the folded pass on a masked copy, replacing in document order with shared state. The international separator no longer accepts a dot followed by whitespace. The user accepted the trade: formats like `+1. 415 555 0132` are now a pinned known miss, as are mixed-width numbers.
+- **Verified by:** failing regression tests first, then `pnpm --filter @hush/api exec vitest run --project unit src/redaction`, properties at several extra seeds, and the root lint, typecheck, test and build.
+- **Source:** branch `39-exhaustive-unit-tests-for-pii-redaction` (PR pending)
+
 ## 2026-11-29: #38 redaction defaults and leaks caught in review (#38)
 
 - **Context:** #38 adds the PII redaction module (`apps/api/src/redaction/`): emails, SG and international phones, NRIC/FIN, dates of birth and names. It is not wired into chat until #40.
