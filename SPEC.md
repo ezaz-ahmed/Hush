@@ -1,171 +1,165 @@
-# Spec: PII redaction module
+# Spec: Exhaustive unit tests for PII redaction
 
 ## Objective
 
-CLAUDE.md rule 1: all user text goes through PII redaction before it reaches an LLM, embedding provider, tracing service or log. That module does not exist yet, and the chat module stays unmounted until it does. This ticket builds the **redaction module itself**: a pure function that finds PII in a string and replaces it with numbered placeholders like `[PHONE_1]`, plus the mapping back to the originals, which stays server-side.
+#38 built `redact()` (`apps/api/src/redaction/`) with a contract-level test suite. This ticket makes that suite **exhaustive**: a table per PII category covering every documented format and edge case, fast-check properties proving that no detected PII survives, and a false-positive corpus of realistic health text proving normal questions pass through unchanged. It is a test-only ticket: product code changes only when a test exposes a bug, and then under the rule below.
 
 Related tickets, kept out of scope here:
 
-| Ticket | Covers                                                                                                               |
-| ------ | -------------------------------------------------------------------------------------------------------------------- |
-| #39    | Exhaustive tests: table-driven cases for every type, fast-check property tests, false-positive suite on health text. |
-| #40    | Wiring: redaction as a required step in the chat pipeline (query embedding and LLM prompt), provider-mock test.      |
-| #52    | Output check that blocks answers echoing detected PII (uses this module's mapping).                                  |
-| #73    | pino logging with redaction of log fields.                                                                           |
+| Ticket | Covers                                                       |
+| ------ | ------------------------------------------------------------ |
+| #40    | Wiring redaction into the chat pipeline, provider-mock test. |
+| #52    | Output check blocking answers that echo detected PII.        |
+| #68    | PII leakage evals (real model behaviour, `evals/`).          |
+| #73    | pino logging with field redaction.                           |
 
-**Acceptance criteria (from issue #38):**
+**Acceptance criteria (from issue #39):**
 
-- [ ] Emails, phone numbers (SG and international), dates of birth
-- [ ] Singapore NRIC/FIN with checksum validation
-- [ ] Names via heuristics or a lightweight library
-- [ ] Placeholder mapping kept server-side only
+- [x] Table-driven tests for every PII type and edge case
+- [x] Property-based tests with fast-check (no detected PII survives)
+- [x] False-positive tests (normal health text left intact)
 
-**What exists today (checked in the code):**
+**What exists today (checked in the code before this ticket, baseline 211 passing tests in `src/redaction`; now 493):**
 
-| Piece               | State                                                                                                                         |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Redaction           | Nothing. No `redaction/` folder, no PII-related code in `apps/api/src`.                                                       |
-| Chat input          | `chatRequestSchema` in `@hush/shared`: `message` trimmed, 1 to `CHAT_MESSAGE_MAX` (2000) chars. This caps redaction input.    |
-| Pure-module pattern | `chat/citations.ts`: one exported pure function, doc comment, discriminated result, test beside it. This module follows that. |
-| Test tooling        | Vitest `unit` project. No fast-check yet (#39 adds it).                                                                       |
+| Category / area | Implementation (`redact.ts`, `nric.ts`)                                                                                     | Already covered in `redact.test.ts` / `nric.test.ts`                                                                                                                                                       |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| EMAIL           | Practical `local@domain.tld`, bounded; key lowercased.                                                                      | Basic, case reuse, second address, digits-in-email not a phone.                                                                                                                                            |
+| NRIC/FIN        | Strict `[STFGM]\d{7}[A-Z]` always (fail closed, not word-bounded); loose (any case, space/hyphen) only with valid checksum. | `isValidNric` vectors for S/T/F/G/M, wrong letter, prefix, length. `redact`: S and T only; strict bad checksum; embedded; loose valid/invalid; reuse across shapes.                                        |
+| PHONE           | SG 8 digits from 3/6/8/9 with optional `+65`/`(+65)`, 4+4 split; international `+` and 8-17 digits with separators.         | ~20 positive and negative cases incl. NBSP, en dash, `-`, `+1 415.555.0132`; documented 4+4 false positive.                                                                                                |
+| DOB             | Only after a birth cue (≤3 filler words, one newline); 6 date shapes.                                                       | ~15 positive shapes, ~9 negatives (dates without cue, ages, cue then non-date).                                                                                                                            |
+| NAME            | Strong / honorific / weak cue tiers, stopwords, denylist, connectors, initials, merging.                                    | ~90 cases: tiers, connectors, initials, whitespace, Unicode/NFC/zero-width, stopwords, merging, documented misses (`dr smith`, `Tell Sarah`) and `I'm Fine`.                                               |
+| Contract        | Placeholders, mapping (`PiiMapping` hides values), counts, typed-placeholder skipping.                                      | Empty input, unchanged text, 5 count keys, JSON/inspect/String hide values, typed placeholders, 6 hand-written mixed messages with a "no literal survives" check, no console calls, 21 ReDoS timing cases. |
+
+**Gaps this ticket fills:**
+
+1. **No property-based tests**, and `fast-check` is not a dependency.
+2. **No false-positive corpus.** Negatives are scattered per category; there is no realistic health-FAQ suite.
+3. **Category tables are uneven**: missing cases include
+   - EMAIL: subdomains, uppercase TLD, `_`/`%`/`-` in local part, email in `<>`/`()`/quotes, trailing `.` or `,`, two emails touching punctuation, not-an-email (`a@b`, `@handle`, `user@localhost`).
+   - NRIC via `redact`: F, G and M prefixes, NRIC next to punctuation, lowercase strict-shape with bad checksum left alone.
+   - PHONE: every SG leading digit (3/6/8/9) and a rejected one (1/2/4/5/7), `+65` with each separator, international with brackets in other positions, phone at start/end of text and next to punctuation, reuse across `(+65)` / `+65-` / bare forms.
+   - DOB: each cue spelling (`DOB`, `D.O.B.`, `d.o.b`, `date of birth`, `birthday`, `birth date`, `born`) in mixed case, each date shape with 2- and 4-digit years, `Sept`/full month names, 4 filler words (rejected).
+   - NAME: each honorific (`Mr`, `Mrs`, `Ms`, `Miss`, `Prof`) not yet tested individually; documented case-sensitive misses (`DR Tan`, `I AM Tan`) pinned as known-miss tests.
+4. **Known limits from #38 marked "tracked in #39"** had no tests: bare `65` prefix (`6591234567`) and full-width digits for PHONE. Full-width digits are fixed (done); bare `65` is pinned as a known miss (see Decisions on earlier open questions).
 
 ## Decisions
 
-- **Pure functions only, no Nest provider.** The module has no dependencies and no state, so there is nothing to inject. #40 imports `redact` directly. A provider can be added in #40 if it turns out to need one.
-- **Location:** `apps/api/src/redaction/`, not `@hush/shared`. The mapping is server-only, and keeping the code out of the web bundle makes that structural.
-- **API:**
+- **Extend and restructure the existing files, no parallel suite.** `redact.test.ts` is reorganised into one `describe` per category whose positive and negative cases are `it.each` tables, absorbing the current "review regressions" and "ship-check regressions" blocks into the category they test. Every existing case is kept (moved, not deleted or weakened). Moving cases is allowed; dropping one needs a stated reason in the PR.
+- **New files, beside the source:**
+  - `redact.property.test.ts`: fast-check properties.
+  - `redact.false-positive.test.ts`: health-text corpus.
+  - Shared fictional generators/fixtures stay inside the test files; no test helper module unless two files need the same arbitrary (then `redaction/test-arbitraries.ts`, test-only).
+- **Known misses are pinned, not hidden.** A documented limit gets a test asserting the current behaviour, named `known miss: ...` or `accepted false positive: ...`, so a change in either direction is visible.
+- **fast-check:** added as a devDependency of `@hush/api` because the issue asks for it. Checked: `fast-check` 4.11.0, last published 2026-11-27, actively maintained, no runtime dependencies to speak of, works with Vitest directly via `fc.assert`. Not `@fast-check/vitest` (a second package for sugar we don't need).
+- **Determinism (CLAUDE.md: tests must be deterministic).** Every `fc.assert` gets a fixed `seed` and `numRuns` (default 200 per property; keep the property file under ~2 s). On failure fast-check prints the seed and shrunk counterexample; the counterexample is then added as a fixed table case in `redact.test.ts` (regression test first) before any fix. No `Date.now()` or random seeds.
+- **Properties, defined precisely.** Generators produce _fictional_ PII that the detector is documented to catch, embedded in benign filler text drawn from a word list that contains no cue words, digits, `@`, `+` or capitalised words after cues:
+  1. **No detected PII survives (per category and mixed).** For generated `pii` values of one category (and a mix of all five), embedded at random positions in benign filler with a separating space or punctuation: `redact(s).text` contains none of the `pii` strings, and `counts[category]` equals the number of distinct normalised values.
+  2. **Mapping round-trips.** Replacing each placeholder in `text` by `mapping.get(placeholder)` reproduces the NFC-normalised, zero-width-stripped input exactly. (Test-local reconstruction, not a product `restore()`.)
+     Precondition: each value appears in one form only (the mapping keeps the first original string, so `91234567` and `９１２３４５６７` in one message cannot both restore). Companion property 2b: the same value repeated in identical form yields one placeholder (`counts[cat] === 1`) and round-trips exactly. Filler includes decomposed accents and U+200B, so the comparison is against the normalised input.
+  3. **Placeholders are well formed and one to one.** Every `[CATEGORY_n]` token in `text` is either a `mapping` key or was literally in the input; every `mapping` key appears in `text` and not in the input; `sum(counts) === mapping.size`.
+  4. **Benign text is untouched.** Filler text alone (generated from the safe word list plus numbers in non-PII shapes: doses `\d{1,3}(\.\d)? mg`, percentages, `HH:MM` times, years 2000-2030 without a cue) comes back identical with an empty mapping.
+  5. **Idempotence.** `redact(redact(s).text).text === redact(s).text` and the second call's mapping is empty.
+  6. **Never throws, bounded time.** `fc.string({ unit: 'binary', maxLength: CHAT_MESSAGE_MAX })` never throws (the ReDoS timing table stays the time bound).
+  - Generators: emails from `[a-z0-9._%+-]` locals and `example.com/.org/.sg`-style domains; NRICs built from `[STFGM]` + 7 digits + computed valid letter (loose and strict shapes) and strict shapes with any letter; SG phones from `[3689]\d{7}` in each documented format, international `+CC` forms; DOB as cue + optional filler + each date shape; NAME as cue + 1-4 capitalised words from a fictional name list (+ optional connector / initial). All values fictional (no real NRIC owners: generated numbers are synthetic and never stored).
+- **False-positive corpus.** About 60 realistic patient messages and clinic FAQ lines across the three service lines (hair loss, weight, sexual health), with doses (`5 mg`, `0.25 mg weekly`, `2.4 mg`), percentages, BMI/HbA1c, blood pressure `130/85`, clinic hours (`9am-6pm`, `8:30 - 17:30`), treatment dates without a birth cue, prices, weights/heights, durations, version-like numbers, ICD-style codes, and numbers that resemble phones or NRICs but are not PII-shaped (7 or 9 digits, leading 1/2/4/5/7, `1800 123 4567` hotline, NRIC-like without check letter). Each must come back unchanged with an empty mapping.
+  - Cases that _are_ currently redacted and that #38 accepted on purpose go in a separate `accepted false positives` table asserting today's output, with the #38 reasoning cited.
+- **Bugs found.** A genuine false positive or miss that contradicts #38's documented intent is a bug: write the failing regression test first, then fix in `redact.ts` / `nric.ts`. That makes the PR high-risk (redaction, rule 1): call it out in the PR description. Where intent is unclear, do not decide: list it under Open questions and pin current behaviour meanwhile.
 
-  ```ts
-  export type PiiCategory = 'EMAIL' | 'PHONE' | 'NRIC' | 'DOB' | 'NAME';
+### Real false positives found while writing this spec (probe of ~25 health sentences)
 
-  export interface Redaction {
-    /** Input with every detected value replaced by `[CATEGORY_n]`. */
-    text: string;
-    /** Placeholder -> first-seen original. Server-side only: never log, trace, persist in clear or send out. */
-    mapping: ReadonlyMap<string, string>;
-    /** Distinct values per category. Safe to log (categories and counts, no content). */
-    counts: Readonly<Record<PiiCategory, number>>;
-  }
+| Input                                                                                       | Output today             | #38 status                                                         |
+| ------------------------------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------ |
+| `Reference 3000 4000 for ...`, `Results 6000 8000 ng`                                       | `[PHONE_1]`              | Accepted (4+4 digit pair fails closed).                            |
+| `My order number is 98765432.`                                                              | `... [PHONE_1].`         | Consistent with SG shape. Decided: accept, pin.                    |
+| `Lot T2024001A expires 2026-12`                                                             | `Lot [NRIC_1] ...`       | Accepted (strict shape always redacted).                           |
+| `I'm Hoping`, `I'm Interested`, `This is Urgent`, `This is Finasteride related`, `Mr Right` | `[NAME_1]`               | Accepted class (`I'm Fine`); denylist stays. Decided: accept, pin. |
+| `I was born in 1990s`                                                                       | `I was born in [DOB_1]s` | Not covered by #38. Decided: fix (word boundary).                  |
 
-  export function redact(text: string): Redaction;
-  export function isValidNric(id: string): boolean;
-  ```
+Left intact already: doses, percentages, BMI, `130/85`, clinic hours, treatment dates, `1800 123 4567`, `Batch S1234567 lot`, `I am Concerned`, `I am On Wegovy`, `Born in Singapore`.
 
-  `mapping` is a `Map` subclass (`PiiMapping`) on purpose: `JSON.stringify` turns it into `{}` and `util.inspect` (so `console.log`, the Nest logger and test diffs) prints `PiiMapping(n entries, redacted)`, so accidentally logging the whole result does not leak values. The public type stays `ReadonlyMap<string, string>`. `counts` always has all five keys (0 when none found).
-
-- **No `restore()`.** Nothing needs to put PII back into text yet. The answer goes to the patient with placeholders as written by the LLM, and #52 compares against `mapping` values directly. Adding `restore()` later is a few lines.
-- **Placeholders:** `[EMAIL_n]`, `[PHONE_n]`, `[NRIC_n]`, `[DOB_n]`, `[NAME_n]`. `n` starts at 1 per category per `redact()` call, in order of first appearance. The same value seen again gets the same placeholder. "Same" uses a normalised key per category:
-  - EMAIL: lowercased.
-  - PHONE: digits only, with a leading SG `65` country code dropped, so `+65 9123 4567` and `91234567` match.
-  - NRIC: uppercased, separators removed.
-  - DOB: the matched date text, trimmed.
-  - NAME: lowercased, whitespace collapsed.
-
-  Numbering is per call. Keeping placeholders stable across messages in one conversation is for #40 to decide, if needed.
-
-- **Detection order:** EMAIL, NRIC, PHONE, DOB, NAME. Each pass runs on the output of the one before, so an email's digits never get picked up as a phone number. No placeholder shape can match a later pattern.
-- **EMAIL:** a practical `local@domain.tld` pattern (letters, digits, `._%+-` in the local part, dotted domain, TLD of 2+ letters). Not full RFC 5322.
-- **NRIC/FIN:** prefixes S, T, F, G, M, then 7 digits and a check letter. `isValidNric` implements the checksum: weights 2,7,6,5,4,3,2; offset 4 for T and G, 3 for M; check letter from the ST, FG or M table. Known-valid vectors: `S1234567D`, `T1234567J`, `F1234567N`, `G1234567X`. The **M table must be confirmed against an authoritative source** while implementing (published versions vary in table order), and the M test vector worked out from it.
-  - **Strict shape** (uppercase, contiguous, deliberately not word-bounded so an NRIC embedded in a longer run is still caught, e.g. `S1234567A`): **always redacted, whatever the checksum.** This fails closed: a mistyped NRIC is one character away from a real one and still identifies someone, and the shape is too specific to cause real false positives in health questions.
-  - **Loose shapes** (lowercase, or a space or hyphen between parts, e.g. `s1234567d`, `S 1234567 D`, `S1234567-D`): **redacted only if the checksum is valid.** The checksum is what keeps these looser patterns from matching unrelated text.
-- **PHONE:**
-  - SG: optional `+65` / `(+65)` / `+65-`, then 8 digits starting 3, 6, 8 or 9, optionally split 4+4 by a space or hyphen (`9123 4567`, `6123-4567`). Bare `65` without `+` is not a country code (too ambiguous).
-  - International: `+` and a 1 to 3 digit country code, then 7 to 14 more digits, with single spaces, hyphens or one pair of brackets allowed between digit groups (`+1 (415) 555-0132`, `+44 20 7946 0958`).
-  - Not redacted: number runs without `+` that are not SG-shaped, so doses, counts, years and prices stay untouched.
-- **DOB: only dates near a birth cue, not every date.** Health questions are full of dates that are not PII and are needed for a useful answer ("started finasteride on 3 March 2024", "since 01/06/2025"). Redacting all of them would hurt answers for little privacy gain, since a date without other identifiers points to no one.
-  - Cues (case-insensitive): `born`, `DOB`, `D.O.B.`, `date of birth`, `birthday`, `birth date`.
-  - A date is redacted when it follows a cue within the same clause, with up to 3 filler words between (`born on`, `DOB:`, `date of birth is`, `my birthday is on`).
-  - Formats: `d/m/yyyy`, `d-m-yyyy`, `d.m.yyyy` (also 2-digit years), ISO `yyyy-mm-dd`, `3 March 1990`, `3rd Mar 1990`, `March 3, 1990`, `March 1990`, and a bare year (`born in 1990`).
-  - Known limit: a date before the cue (`12/03/1990 is my birthday`) or with no cue is not redacted. Age (`I'm 34`) is not redacted: on its own it does not identify anyone.
-- **NAME: heuristics, no library.** Name libraries (compromise and similar) add a large dependency with no Singapore-name coverage and still miss names that have no context. Cue phrases catch the common way patients introduce themselves or others. Three cue tiers:
-  - **Strong** (`my name is`, `name:`, `call me`): the next 1 to 4 words are taken **whatever their case** (`my name is tan wei ming`). Stops at punctuation or a stopword (`and`, `i`, `im`, `but`, `from`, `here`, `with`, ...).
-  - **Honorific** (`Dr`, `Dr.`, `Mr`, `Mrs`, `Ms`, `Mdm`, `Miss`, `Prof`): the next 1 to 4 **capitalised** words. Only the name is replaced, not the title (`Dr [NAME_1]`).
-  - **Weak** (`I'm`, `I am`, `this is`): the next 1 to 4 **capitalised** words, and the first one must not be on a short denylist of common capitalised non-names after these cues (`Not`, `Worried`, `Sorry`, `Taking`, `Allergic`, `Pregnant`, `Diabetic`, `Male`, `Female`, `Singaporean`, ...).
-  - A "word" is Unicode letters plus internal `'` or `-` (`O'Brien`, `Siew-Ling`, `José`), using the `u` flag and `\p{L}` / `\p{Lu}`. Malay and Indian name connectors inside a run are kept as part of the name: `bin`, `binti`, `binte`, `bte`, `s/o`, `d/o`, in any case (`Ahmad bin Ali`, `Ravi S/O Kumar`). **Connectors do not count toward the 4-word cap:** up to 4 name words are taken on each side of one connector, and a connector is never split (`S/O` is redacted whole or left whole). A single capital letter with an optional `.` is an initial and stays in the name (`my name is S. Kumar`). Overlapping name matches are merged into one span. Input is NFC-normalised and zero-width characters (U+200B to U+200D, U+FEFF) are stripped before detection. One newline is allowed after `name:` and after a DOB cue.
-  - **Known limits, stated in the module doc comment:** names with no cue (`Tell Sarah I'm unwell`, a name signed at the end of a message), lowercase names after weak cues or honorifics, and names in non-Latin scripts are **not** caught. 4 or more spaces between name words, or more initials than the word cap, also end the run. Dotted initials without spaces (`S.K.`) count as one word. Words over 30 letters or with more than 3 hyphen or apostrophe parts end the name run (the rest of that word is still redacted). Weak cues will sometimes redact a capitalised non-name (`I'm Fine` gives `I'm [NAME_1]`). That is accepted: it costs a little answer quality and never leaks anything. #39's false-positive suite measures this, and #68 measures leakage.
-- **Never throws, never logs.** `redact` takes any string, including empty, and returns. No `console`, no logger import, and the mapping is never stored in module state.
-- **Known PHONE limits:** a bare `65` prefix with no separator (`6591234567`) and full-width digits are not redacted; to be tracked in #39.
-- **Accepted PHONE false positives:** the SG 4+4 split fails closed, so `Vitamin D 3000-4000 IU` and `walk 8000 9000 steps` are redacted as phones. Accepted; to be tracked in the #39 false-positive suite.
-- **Linear-time patterns.** Every regex has bounded repetition with no nested quantifiers over overlapping classes (no ReDoS). There is a timing test.
-- **Text that already looks like a placeholder** (a patient typing `[EMAIL_1]`) is not PII and is left in the text. To keep the mapping unambiguous, numbering skips any `[CATEGORY_n]` that appears literally in the input (`[EMAIL_1] and jane@example.com` gives `[EMAIL_1] and [EMAIL_2]`), so `counts` still counts distinct detected values. #40 should treat unmapped typed placeholders as plain text, and keep this in mind if it ever adds `restore()`.
-
-**Out of scope:** wiring into chat, embedding, tracing or logs (#40, #73, #74); exhaustive and property-based tests and fast-check (#39); output PII-echo check (#52); PII leakage evals (#68); addresses, postcodes, credit cards, bank accounts, passport numbers, medical record numbers, IP addresses and URLs (not in the issue; record as a follow-up if wanted); a Nest provider; `restore()`; placeholders stable across messages.
+**Out of scope:** wiring into chat or providers (#40); output echo check (#52); evals (#68); new PII categories (addresses, postcodes, cards, passports, MRNs, URLs); changing detection scope (all-dates DOB, name library); coverage thresholds in CI config.
 
 ## Risk
 
-**High-risk under CLAUDE.md (redaction, rule 1).** This module is the single control between patient text and every external service. What can go wrong: a missed PII type or format (a leak), the mapping escaping through logs or serialisation, or catastrophic regex backtracking on hostile input. Mitigations: tests written first; a guarantee test that no detected original survives in `text`; `Map` for the mapping; no logging in the module; a timing test. Heuristic name detection is not complete, and the PR description must say so plainly along with the limits above. Tests in this ticket cover the contract and each category; #39 adds the exhaustive and property-based suite. Nothing calls the module until #40, so no runtime behaviour changes in this PR.
+Test-only by default, so low runtime risk. It becomes **high-risk (redaction, rule 1)** the moment a bug fix touches `redact.ts` or `nric.ts`: regression test first, PR description calls it out, and every existing test must still pass unchanged. Risks: flaky properties (mitigated by fixed seeds), generators that produce text the module is documented not to catch and so "fail" spuriously (mitigated by generating only documented shapes and pinning limits separately), and the restructure silently dropping a case (mitigated by comparing test counts before/after: the reorganised suite must have at least the 211 baseline tests).
 
 ## Design
 
 ### Files
 
-| File                                     | Change                                                                                          |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `apps/api/src/redaction/nric.ts` (new)   | `isValidNric`, the strict and loose NRIC patterns.                                              |
-| `apps/api/src/redaction/nric.test.ts`    | Checksum vectors and shapes.                                                                    |
-| `apps/api/src/redaction/redact.ts` (new) | `redact`, `PiiCategory`, `Redaction`; email, phone, DOB and name patterns; numbering and reuse. |
-| `apps/api/src/redaction/redact.test.ts`  | Contract, per-category, guarantee and timing tests.                                             |
+| File                                                         | Change                                                                             |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `apps/api/package.json`, `pnpm-lock.yaml`                    | Add `fast-check` (exact version, like other devDependencies) to `devDependencies`. |
+| `apps/api/src/redaction/redact.test.ts`                      | Restructure into per-category tables; add the gap cases and known-miss pins.       |
+| `apps/api/src/redaction/nric.test.ts`                        | Small additions only if gaps found (e.g. lowercase loose vectors for each prefix). |
+| `apps/api/src/redaction/redact.property.test.ts` (new)       | Properties 1-6, fixed seeds.                                                       |
+| `apps/api/src/redaction/redact.false-positive.test.ts` (new) | Health-text corpus and accepted false positives table.                             |
+| `apps/api/src/redaction/redact.ts`, `nric.ts`                | Two decided fixes: full-width phone digits, DOB year word boundary (test first).   |
 
-No new dependency, env var, migration, endpoint or shared-schema change.
+No env var, migration, endpoint or shared-schema change.
 
 ### Code style
 
 ```ts
-/**
- * Replaces detected PII with `[CATEGORY_n]` placeholders. Pure, never throws, never logs.
- * The mapping holds raw PII: keep it in memory on the server; never log, trace or send it.
- */
-export function redact(input: string): Redaction {
-  const state = newState();
-  let text = input;
-  for (const detector of DETECTORS) text = detector(text, state); // EMAIL, NRIC, PHONE, DOB, NAME
-  return { text, mapping: state.mapping, counts: state.counts };
-}
+import fc from 'fast-check';
+
+const RUN = { seed: 0x39, numRuns: 200 } as const; // fixed: CI must be deterministic
+
+it('no generated SG phone survives in benign text', () => {
+  fc.assert(
+    fc.property(fc.array(sgPhone, { minLength: 1, maxLength: 3 }), filler, (phones, words) => {
+      const r = redact(embed(words, phones));
+      for (const p of phones) expect(r.text).not.toContain(p);
+    }),
+    RUN,
+  );
+});
 ```
 
 ## Commands
 
 ```bash
+pnpm --filter @hush/api add -D --save-exact fast-check
 pnpm --filter @hush/api exec vitest run --project unit src/redaction
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
 ## Testing strategy
 
-Tests first, Vitest `unit` project, beside the source. Fictional data only (`example.com`, SG numbers like `9123 4567`, NRIC vectors above). This ticket proves the contract and each category; #39 owns the exhaustive tables, fast-check properties and the larger false-positive suite.
-
-- **`nric.test.ts`:** each valid vector is `true`; changing the check letter makes it `false`; wrong prefix (`A1234567D`), wrong length and empty string are `false`; lowercase valid input is `true`; the M vector from the confirmed table.
-- **`redact.test.ts`:**
-  - **Contract:** empty string gives `text: ''`, empty mapping, all counts 0; text with no PII comes back unchanged; `counts` always has all five keys; `JSON.stringify(result.mapping) === '{}'`.
-  - **EMAIL:** `email me at Jane.Doe+x@example.com` gives `[EMAIL_1]`; the same address in different case reuses `[EMAIL_1]`; a second address gives `[EMAIL_2]`.
-  - **NRIC:** valid strict gives `[NRIC_1]`; strict with a bad checksum is still redacted; valid loose (`s1234567d`, `S 1234567 D`) redacted; loose with a bad checksum left alone.
-  - **PHONE:** `91234567`, `9123 4567`, `+65 6123-4567`, `(+65) 81234567` redacted; `+65 9123 4567` and `91234567` in one message share `[PHONE_1]`; `+44 20 7946 0958` and `+1 (415) 555-0132` redacted; `take 2.5 mg twice`, `12345678` (starts with 1), `since 2019` and `$1200` left alone.
-  - **DOB:** `born on 3 March 1990`, `DOB: 03/03/1990`, `date of birth is 1990-03-03`, `born in 1990` redacted; `started on 3 March 2024` and `since 01/06/2025` left alone.
-  - **NAME:** `my name is tan wei ming` becomes `my name is [NAME_1]`; `Dr. Sarah Lim` becomes `Dr. [NAME_1]`; `I'm Aisha` redacted; `I'm worried` and `I'm Worried` left alone; `Ahmad bin Ali` after a cue is one `[NAME_1]`; `O'Brien` and `José` after cues redacted; the same name twice reuses `[NAME_1]`.
-  - **Mixed:** a message with one of each type gives the expected text and `counts` all 1; the email in it is not also matched as a phone or name.
-  - **Privacy guarantee:** for the mixed message and a few others, no `mapping` value appears in `text`, and every placeholder in `text` is a `mapping` key (and the reverse).
-  - **Placeholder-like input:** `[EMAIL_1]` typed by the user is left alone and does not throw.
-  - **Timing (ReDoS guard):** each of a `CHAT_MESSAGE_MAX`-length string of `a`, of digits with spaces, of `@.`, and of capitalised words after `my name is` redacts in under 250 ms.
+Vitest `unit` project, beside the source, fictional data only (`example.com` domains, synthetic NRICs, `9123 4567`-style numbers, invented names). Table-driven (`it.each`) for every category; fast-check for the guarantees; a corpus file for false positives. The reorganised suite must contain every pre-existing case (test count ≥ 211 before additions).
 
 ## Boundaries
 
-- Always: tests first; fictional PII in tests; bounded, non-nested regexes; fail closed on strict NRIC shapes; document the known limits in the module doc comment and the PR.
-- Ask first: adding a dependency (a name or phone library, fast-check before #39); adding PII categories not in the issue; turning DOB detection into all-dates; moving the module into `@hush/shared`.
-- Never: log, trace or serialise the mapping or matched values; put real PII in tests or fixtures; wire into chat or providers here (#40); weaken a test to make it pass.
+- Always: fixed seeds; fictional PII; keep every existing case; pin documented limits with a named test; regression test before any product fix.
+- Ask first: any change to detection intent (growing the weak-cue denylist, treating 8-digit order numbers differently, catching `65xxxxxxxx`, full-width handling beyond PHONE); any dependency beyond `fast-check`.
+- Never: weaken, skip or delete a failing test to go green; real PII in fixtures; touch chat wiring or other modules; log matched values in test output (`expect` messages may show synthetic values only).
 
 ## Success criteria
 
 - `pnpm lint && pnpm typecheck && pnpm test && pnpm build` pass.
-- Every case in the testing strategy has a test.
-- `redact` and `isValidNric` are exported from `apps/api/src/redaction/` with the API above; nothing else in the app changes.
-- No new dependency, env var, migration or endpoint.
-- The PR notes: high-risk (redaction, rule 1), the name-detection limits, the DOB-only-near-cues and NRIC fail-closed decisions, and that wiring is #40 and exhaustive tests are #39.
+- Each category in `redact.test.ts` has positive and negative `it.each` tables covering the gap list above.
+- `redact.property.test.ts` implements properties 1-6 with fixed seeds and passes repeatably.
+- `redact.false-positive.test.ts` has ≥ 50 health-text cases passing unchanged plus the accepted-false-positive table.
+- Full-width PHONE digits redacted and `born in 1990s` left intact, each with a regression test written first.
+- Known limits from #38 (bare `65` prefix, case-sensitive honorific/weak cues, no-cue names) are pinned by named tests.
+- PR notes: test-only or high-risk (if `redact.ts`/`nric.ts` changed), fast-check added and why, open-question outcomes.
+
+## Decisions on earlier open questions
+
+All four decided by the user before build.
+
+1. **Decided: 8-digit numbers starting 3/6/8/9 that are not phones** (`order number 98765432`) keep being redacted (fail closed, like the 4+4 case). Pinned as `accepted false positive: ...` in the accepted table.
+2. **Decided: full-width digits are FIXED; bare `65` prefix is NOT.**
+   - `９１２３４５６７` (and full-width `+`, `＋６５ ９１２３ ４５６７`) must be redacted as PHONE. High-risk change in `redact.ts`: failing test first, call out in the PR.
+   - Fold set: full-width digits and `＋－．（）`. Two passes: plain ASCII first (so a stray full-width digit beside an ASCII number cannot defeat the `(?<!\d)`/`(?!\d)` guards), then the folded copy with the ASCII matches masked; both share one placeholder table and are replaced in document order.
+   - Run-on fix: the international branch no longer accepts a `.` followed by whitespace inside a number, so `+44 20 7946 0958. 9123 4567` is two phones (found by property 1; the SG branch has no dot separator and was unaffected). Known miss, accepted to stop sentence run-on leaks: formats with a dot followed by whitespace inside the number, e.g. `+1. 415 555 0132`.
+   - Constraint: matching may run on a folded copy (full-width digits and `＋－．（）` to ASCII), but the fold must be same-length (one code unit in, one out) so offsets stay valid. `mapping` must hold the **original full-width string**, never the folded one; the redacted `text` must keep every non-matched character exactly as input (no NFKC on the whole text, no changes to non-digit text such as full-width letters or punctuation). The same value in full-width and ASCII form reuses one placeholder (key from folded digits). The property 2 round-trip must still hold.
+   - `6591234567` stays unredacted: pinned as `known miss: ...` (too ambiguous with other 10-digit numbers).
+3. **Decided: `born in 1990s` is FIXED** (implemented as `(?![a-z])` after a bare year, not `\b`, so `born in 1990_` is still redacted; a year glued to a letter, `born 1990in`, is a known miss; `born 1/2/1990s` gives `born [DOB_1]s`, pinned). A decade is left alone (`born in 1990s` unchanged, not `[DOB_1]s`). High-risk change in `redact.ts`: failing test first, call out in the PR. `born 1990`, `born in 1990.` and `born in 1990,` stay redacted.
+4. **Decided: weak/honorific name cues** (`I'm Hoping`, `I'm Interested`, `This is Urgent`, `This is Finasteride related`, `Mr Right`) keep redacting. Pinned in the accepted false positives table; `WEAK_NOT_NAME` is not grown.
+
+Both fixes (2, 3) make this PR high-risk (redaction, rule 1). The "Ask first" boundary above is satisfied for exactly these two changes and nothing else.
 
 ## Open questions
 
-None blocking. Decided here, change before the build if you disagree:
-
-1. **DOB scope:** only dates near birth cues, not every date.
-2. **Invalid NRIC checksum:** strict shapes are redacted anyway (fail closed); loose shapes need a valid checksum.
-3. **Names:** cue-based heuristics, no library; known misses accepted and stated.
-4. **No `restore()` and no Nest provider** until a consumer needs them.
+None.
