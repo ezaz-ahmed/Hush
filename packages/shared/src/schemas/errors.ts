@@ -22,3 +22,11 @@ export const rateLimitErrorSchema = z.strictObject({
   retryAfter: z.number().int().positive(), // seconds; same value as the Retry-After header
 });
 export type RateLimitError = z.infer<typeof rateLimitErrorSchema>;
+
+/** The 403 body when a chat request has no valid consent for the current notice. */
+export const consentRequiredErrorSchema = z.strictObject({
+  statusCode: z.literal(403),
+  error: z.literal('Forbidden'),
+  code: z.literal('consent_required'),
+});
+export type ConsentRequiredError = z.infer<typeof consentRequiredErrorSchema>;

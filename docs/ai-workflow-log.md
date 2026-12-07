@@ -13,6 +13,13 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-07: Identity cookie and consent enforcement decisions (#41)
+
+- **Context:** #41 adds consent records with notice versioning and API enforcement, replacing the test-only `x-test-user` header with a real identity.
+- **Decision:** Identity is a signed `hush_uid` cookie with a 1-year lifetime. Audit entries for consent changes are deferred to #43. A per-IP limit was added to `POST /consent` so it cannot be used to create unlimited user rows. Chat UI handling of 403 (consent missing or stale) is deferred. Correction: the "ignores spoofed header" test had been switched to `x-forwarded-user` only to make a grep for `x-test-user` come back empty. It was restored to cover `x-test-user` too, because the old backdoor must stay proven dead; the grep matching test files is fine.
+- **Verified by:** identity guard and consent integration tests, plus the root format, lint, typecheck, test, build and `pnpm test:int`.
+- **Source:** branch `41-consent-records-with-notice-versioning-and-api-enforcement` (PR pending)
+
 ## 2026-12-07: Redact once in `ChatService.handle` and store redacted text (#40)
 
 - **Context:** #40 wires the #38 redaction module into chat. We needed to decide where redaction runs and whether stored user messages keep the raw text.

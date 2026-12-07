@@ -8,10 +8,13 @@ import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chatEventSchema, validationErrorSchema, type ChatEvent } from '@hush/shared';
+import { PRIVACY_NOTICE_VERSION } from '@hush/shared';
+import { configureApp } from '../app.setup.js';
 import { DB, type Db } from '../database/database.module.js';
 import * as schema from '../database/schema.js';
-import { chunks, conversations, documents, messages, users } from '../database/schema.js';
+import { chunks, consents, conversations, documents, messages, users } from '../database/schema.js';
 import { startTestDb, type TestDb } from '../database/testing/test-db.js';
+import { signedUserCookie } from '../identity/testing/signed-cookie.js';
 import { FakeEmbeddingProvider } from '../embedding/fake-embedding-provider.js';
 import { LlmError, type LlmProvider, type LlmRequest } from '../llm/llm-provider.js';
 import { MockLlmProvider } from '../llm/mock-llm-provider.js';
@@ -20,9 +23,9 @@ import { redact } from '../redaction/redact.js';
 import { ChatModule } from './chat.module.js';
 import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
 import { expectNoPii, PII_MESSAGE } from './testing/pii-fixtures.js';
-import { TestUserGuard } from './testing/test-user.guard.js';
 
 // FakeEmbeddingProvider only passes the retrieval threshold when chunk text equals the query.
+const SECRET = 'test-cookie-secret-at-least-32-characters-long';
 const QUESTION = 'what is the clinic opening hours marker-7f3a';
 
 const parseSse = (text: string): ChatEvent[] =>
@@ -55,7 +58,15 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
       imports: [
         ConfigModule.forRoot({
           ignoreEnvFile: true,
-          load: [() => ({ CHAT_RATE_LIMIT_PER_USER: 1000, CHAT_RATE_LIMIT_PER_IP: 1000 })],
+          isGlobal: true,
+          load: [
+            () => ({
+              COOKIE_SECRET: SECRET,
+              CHAT_RATE_LIMIT_PER_USER: 1000,
+              CHAT_RATE_LIMIT_PER_IP: 1000,
+              CONSENT_RATE_LIMIT_PER_IP: 1000,
+            }),
+          ],
         }),
         ChatModule,
       ],
@@ -68,7 +79,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
       .useValue(embedder)
       .compile();
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
-    app.useGlobalGuards(new TestUserGuard());
+    await configureApp(app);
     app
       .getHttpAdapter()
       .getInstance()
@@ -84,7 +95,10 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     app.inject({
       method: 'POST',
       url: '/chat',
-      headers: { 'content-type': 'application/json', ...(user ? { 'x-test-user': user } : {}) },
+      headers: {
+        'content-type': 'application/json',
+        ...(user ? { cookie: signedUserCookie(user, SECRET) } : {}),
+      },
       payload: JSON.stringify(body),
     });
   const rows = (conversationId: string) =>
@@ -106,6 +120,13 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     const u = await testDb.db.insert(users).values([{}, {}]).returning();
     userId = u[0]?.id ?? '';
     otherUserId = u[1]?.id ?? '';
+    await testDb.db.insert(consents).values(
+      u.map((x) => ({
+        userId: x.id,
+        purpose: 'chat' as const,
+        noticeVersion: PRIVACY_NOTICE_VERSION,
+      })),
+    );
     const [doc] = await testDb.db
       .insert(documents)
       .values({
@@ -338,7 +359,10 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     await app.listen(0, '127.0.0.1');
     const url = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}/chat`;
     const ac = new AbortController();
-    const headers = { 'content-type': 'application/json', 'x-test-user': userId };
+    const headers = {
+      'content-type': 'application/json',
+      cookie: signedUserCookie(userId, SECRET),
+    };
     const pending = fetch(url, {
       method: 'POST',
       headers,

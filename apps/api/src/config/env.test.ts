@@ -1,15 +1,19 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { validateEnv } from './env.js';
 
-const base = { DATABASE_URL: 'postgresql://test:test@localhost:5432/hush_test' };
+const COOKIE_SECRET = 'test-cookie-secret-0123456789-abcdefghij';
+const base = { DATABASE_URL: 'postgresql://test:test@localhost:5432/hush_test', COOKIE_SECRET };
 
 describe('validateEnv', () => {
   it('requires DATABASE_URL, naming it without a value', () => {
-    expect(() => validateEnv({})).toThrow(new Error('Invalid env: DATABASE_URL'));
+    expect(() => validateEnv({ COOKIE_SECRET })).toThrow(new Error('Invalid env: DATABASE_URL'));
   });
 
   it('treats an empty DATABASE_URL as missing', () => {
-    expect(() => validateEnv({ DATABASE_URL: '' })).toThrow(new Error('Invalid env: DATABASE_URL'));
+    expect(() => validateEnv({ COOKIE_SECRET, DATABASE_URL: '' })).toThrow(
+      new Error('Invalid env: DATABASE_URL'),
+    );
   });
 
   it('defaults PORT to 5555', () => {
@@ -18,6 +22,7 @@ describe('validateEnv', () => {
       ANTHROPIC_MODEL: 'claude-haiku-5-5',
       CHAT_RATE_LIMIT_PER_USER: 10,
       CHAT_RATE_LIMIT_PER_IP: 30,
+      CONSENT_RATE_LIMIT_PER_IP: 10,
       ...base,
     });
   });
@@ -28,6 +33,7 @@ describe('validateEnv', () => {
       ANTHROPIC_MODEL: 'claude-haiku-5-5',
       CHAT_RATE_LIMIT_PER_USER: 10,
       CHAT_RATE_LIMIT_PER_IP: 30,
+      CONSENT_RATE_LIMIT_PER_IP: 10,
       ...base,
     });
   });
@@ -57,6 +63,7 @@ describe('validateEnv', () => {
         ANTHROPIC_MODEL: 'claude-haiku-5-5',
         CHAT_RATE_LIMIT_PER_USER: 10,
         CHAT_RATE_LIMIT_PER_IP: 30,
+        CONSENT_RATE_LIMIT_PER_IP: 10,
         ...base,
         [name]: url,
       });
@@ -89,6 +96,7 @@ describe('validateEnv', () => {
       ANTHROPIC_MODEL: 'claude-haiku-5-5',
       CHAT_RATE_LIMIT_PER_USER: 10,
       CHAT_RATE_LIMIT_PER_IP: 30,
+      CONSENT_RATE_LIMIT_PER_IP: 10,
       ...base,
     });
   });
@@ -100,6 +108,7 @@ describe('validateEnv', () => {
         ANTHROPIC_MODEL: 'claude-haiku-5-5',
         CHAT_RATE_LIMIT_PER_USER: 10,
         CHAT_RATE_LIMIT_PER_IP: 30,
+        CONSENT_RATE_LIMIT_PER_IP: 10,
         ...base,
       });
     });
@@ -110,6 +119,7 @@ describe('validateEnv', () => {
         ANTHROPIC_MODEL: 'claude-haiku-5-5',
         CHAT_RATE_LIMIT_PER_USER: 10,
         CHAT_RATE_LIMIT_PER_IP: 30,
+        CONSENT_RATE_LIMIT_PER_IP: 10,
         ...base,
       });
     });
@@ -120,6 +130,7 @@ describe('validateEnv', () => {
         ANTHROPIC_MODEL: 'claude-haiku-5-5',
         CHAT_RATE_LIMIT_PER_USER: 10,
         CHAT_RATE_LIMIT_PER_IP: 30,
+        CONSENT_RATE_LIMIT_PER_IP: 10,
         ...base,
         VOYAGE_API_KEY: 'pa-test',
       });
@@ -163,9 +174,47 @@ describe('validateEnv', () => {
     });
   });
 
+  describe('COOKIE_SECRET', () => {
+    const noSecret = { DATABASE_URL: base.DATABASE_URL };
+
+    it('is required', () => {
+      expect(() => validateEnv(noSecret)).toThrow(new Error('Invalid env: COOKIE_SECRET'));
+    });
+
+    it('rejects blank and under 32 chars, never echoing the value', () => {
+      for (const value of ['', 'x'.repeat(31)]) {
+        expect(() => validateEnv({ ...noSecret, COOKIE_SECRET: value })).toThrow(
+          new Error('Invalid env: COOKIE_SECRET'),
+        );
+      }
+    });
+
+    it('rejects the .env.example placeholder, never echoing it', () => {
+      const example = readFileSync(new URL('../../.env.example', import.meta.url), 'utf8')
+        .split('\n')
+        .find((l) => l.startsWith('COOKIE_SECRET='))
+        ?.slice('COOKIE_SECRET='.length);
+      expect(example).toMatch(/^replace-with/);
+      expect(() => validateEnv({ ...noSecret, COOKIE_SECRET: example })).toThrow(
+        new Error('Invalid env: COOKIE_SECRET'),
+      );
+    });
+
+    it('accepts a random-looking 40 char value', () => {
+      const value = 'q8Zk3vN1xT7mR4pW9sB2cY6dH0jL5fGa8uEi3oXv';
+      expect(validateEnv({ ...noSecret, COOKIE_SECRET: value }).COOKIE_SECRET).toBe(value);
+    });
+
+    it('accepts exactly 32 chars', () => {
+      const value = 'x'.repeat(32);
+      expect(validateEnv({ ...noSecret, COOKIE_SECRET: value }).COOKIE_SECRET).toBe(value);
+    });
+  });
+
   describe.each([
     ['CHAT_RATE_LIMIT_PER_USER', 10],
     ['CHAT_RATE_LIMIT_PER_IP', 30],
+    ['CONSENT_RATE_LIMIT_PER_IP', 10],
   ] as const)('%s', (name, fallback) => {
     it(`defaults to ${fallback}`, () => {
       expect(validateEnv(base)[name]).toBe(fallback);

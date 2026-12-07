@@ -13,7 +13,13 @@ const compile = () =>
       ConfigModule.forRoot({
         ignoreEnvFile: true,
         isGlobal: true,
-        load: [() => ({ CHAT_RATE_LIMIT_PER_USER: 1000, CHAT_RATE_LIMIT_PER_IP: 1000 })],
+        load: [
+          () => ({
+            CHAT_RATE_LIMIT_PER_USER: 1000,
+            CHAT_RATE_LIMIT_PER_IP: 1000,
+            CONSENT_RATE_LIMIT_PER_IP: 1000,
+          }),
+        ],
       }),
       ChatModule,
     ],
