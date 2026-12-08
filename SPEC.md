@@ -1,161 +1,174 @@
-# Spec: Apply redaction before every LLM and embedding call
+# Spec: Consent records with notice versioning and API enforcement
 
 ## Objective
 
-CLAUDE.md rule 1: all user text goes through PII redaction before it reaches an LLM, embedding provider, tracing service or log. #38 built `redact()` and #39 tested it exhaustively, but nothing calls it yet. The chat pipeline sends the patient's message to Voyage (query embedding in `retrieve()`) and Anthropic (`buildAnswerPrompt` + `LlmProvider.stream`) as typed. This ticket puts `redact()` into the chat pipeline at one choke point, so neither provider, the database nor any log ever sees the raw text, and proves it with integration tests against recording provider mocks.
+CLAUDE.md rule 3: consent is enforced in the API, not just the UI. The web already has a consent screen (#34) and a my-data page (#36) that call `GET`/`POST /api/consent`, but the API has no consent endpoints, no user identity and no consent guard. This ticket adds:
 
-Related tickets, kept out of scope here:
+1. **Anonymous identity**: a signed httpOnly cookie holding `users.id`, created on first consent (#28 and #34 decided #41 owns this).
+2. **`GET /consent` and `POST /consent`**, matching the contract #34 already put in `@hush/shared`.
+3. **`ConsentGuard`** on `ChatController`: 401 without identity, 403 without valid `chat` consent for the current `PRIVACY_NOTICE_VERSION`.
 
-| Ticket     | Covers                                                                                                  |
-| ---------- | ------------------------------------------------------------------------------------------------------- |
-| #41        | Consent guard and identity on the chat controller.                                                      |
-| #45        | Field-level encryption of message content in `MessageRepository`.                                       |
-| #49 to #51 | Input classifier, emergency flow, refusal templates. Whichever of these lands last mounts `ChatModule`. |
-| #52        | Output check that blocks answers echoing detected PII (uses `Redaction.mapping`).                       |
-| #68        | PII leakage-rate evals.                                                                                 |
-| #73, #74   | pino logging with field redaction, tracing.                                                             |
+**Acceptance criteria (from issue #41):**
 
-**Acceptance criteria (from issue #40):**
-
-- [ ] Redaction runs as a mandatory step in the chat pipeline
-- [ ] Applies to query embedding and LLM prompt
-- [ ] Integration test asserts the provider mock never receives raw PII
+- [ ] Endpoints to grant and read consent
+- [ ] NestJS guard rejects chat requests without valid consent
+- [ ] New notice version requires re-consent
 
 Added, with reason:
 
-- [ ] The stored user message is the redacted text. Reason: the repository already documents this as the #40 decision (#28 spec, open question 5), the DB is a hosted third party (Neon) with no field encryption until #45, and keeping raw text anywhere would make the "no raw PII leaves the request" guarantee untestable.
-- [ ] No raw PII in any log line on the chat path, including error paths. Reason: rule 2; the existing "never logs message content" tests are extended with PII inputs.
+- [ ] Identity cookie issued and read by the API. Reason: no identity exists and every earlier spec (#28, #34, #36) assigns it to #41; the guard and endpoints are meaningless without it.
+- [ ] `POST /consent` is rate limited per IP (JSON 429 with `Retry-After`). Reason: every cookieless POST creates a `users` row (Decision 2).
+- [ ] `TestUserGuard` (the `x-test-user` header stand-in) is deleted; tests use real signed cookies. Reason: a header that sets the user id must not survive next to the real mechanism.
 
 **What exists today (checked in the code):**
 
-| Piece                                                               | State                                                                                                                                                                                                                                                                                 |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `redaction/redact.ts`                                               | `redact(input): Redaction` with `text`, `mapping` (a `PiiMapping` that prints and serialises as redacted), `counts`. Categories `EMAIL`, `PHONE`, `NRIC`, `DOB`, `NAME`. Pure, never throws, never logs.                                                                              |
-| `ChatController.post`                                               | Validates the body with `chatRequestSchema`, resolves the conversation, hijacks the reply, iterates `chat.handle(conversationId, body.message, signal)`. Passes the raw message.                                                                                                      |
-| `ChatService.handle(conversationId, message, signal)`               | The whole pipeline: `insertUserMessage(message)` → `meta` → `retrieve(db, embedder, message)` → (no chunks: no-answer) → `buildAnswerPrompt(message, found)` → `llm.stream` → citations → `finish`. Doc comment says "`message` must already be redacted (#40)"; nothing enforces it. |
-| `retrieve`, `buildAnswerPrompt`, `LlmProvider`, `EmbeddingProvider` | Each documents "input must already be redacted (rule 1)" and does not redact itself. #27 chose one upstream choke point over redacting in each.                                                                                                                                       |
-| `MessageRepository`                                                 | Doc comment: "The stored user text is the redacted text (#40). Plaintext at rest until #45." Stores whatever it is given.                                                                                                                                                             |
-| `MockLlmProvider`, `FakeEmbeddingProvider`                          | Both record every call (`calls`), so tests can inspect exactly what each provider received.                                                                                                                                                                                           |
-| `ChatModule`                                                        | Not imported into `AppModule`; `app.test.ts` asserts `POST /chat` is 404. Comment lists #40, #41, #49 to #51 as the gate.                                                                                                                                                             |
-| Logging                                                             | `ChatService` and `ChatController` log conversation id, error class, citation reason and masked ids only. Tests spy on Logger and console and assert a marker never appears.                                                                                                          |
+| Piece                       | State                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DB (`0002`)                 | `users(id, audit_subject_id, created_at)`, `consents(id, user_id FK cascade, notice_version, purpose consent_purpose['chat'], granted_at default now(), withdrawn_at)`, index on `consents.user_id`, `audit_logs`. #14: a re-grant or new version is a **new row**; withdrawal sets `withdrawn_at`. Nothing reads or writes these tables yet. |
+| `@hush/shared` `consent.ts` | `PRIVACY_NOTICE_VERSION = 'v1'`, `consentPurposeSchema = enum(['chat'])`, `grantConsentRequestSchema {purpose, noticeVersion: string}`, `consentRecordSchema {purpose, noticeVersion, grantedAt}`.                                                                                                                                            |
+| `@hush/shared` `errors.ts`  | `validationErrorSchema` (400), `rateLimitErrorSchema` (429). Nothing for 401/403.                                                                                                                                                                                                                                                             |
+| Web `consent-client.ts`     | `GET /api/consent` and `POST /api/consent` (body `{purpose:'chat', noticeVersion: PRIVACY_NOTICE_VERSION}`); any non-2xx or bad body is `{ok:false}`. Same-origin rewrite `/api/:path*` → API, so cookies flow.                                                                                                                               |
+| Web `ConsentGate`           | Shows chat only if the returned record's `noticeVersion === PRIVACY_NOTICE_VERSION`; otherwise the consent screen.                                                                                                                                                                                                                            |
+| Web my-data                 | Shows "You agreed to notice {version}" for any returned record. #36 requires `GET /consent` to return 404 once withdrawn.                                                                                                                                                                                                                     |
+| Chat identity               | `@ChatUserId()` reads `request.chatUserId` (uuid, else 401), "set by an upstream identity guard (#41)". `ChatThrottlerGuard` keys its per-user limit on `chatUserId`. Tests install `TestUserGuard` (`x-test-user` header).                                                                                                                   |
+| `ChatModule`                | Not imported into `AppModule`; `app.test.ts` asserts `POST /chat` is 404.                                                                                                                                                                                                                                                                     |
+| Cookies                     | No `@fastify/cookie`, no cookie secret, no `app.register` of any plugin; `main.ts` builds the app directly.                                                                                                                                                                                                                                   |
+| Audit                       | Table only. No audit service (#43).                                                                                                                                                                                                                                                                                                           |
 
-## Decisions
+**Out of scope:**
 
-- **Choke point: the first statement of `ChatService.handle`.** `handle` is the pipeline, and every path to the embedder, the LLM and the DB goes through it. It takes the raw text and redacts before anything else runs:
+| Ticket     | Covers                                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------------------------- |
+| #42        | `DELETE /consent` (withdraw + deletion request + deletion job).                                                 |
+| #43        | Audit service and append-only trigger; audit entries for consent grant (see Decision 1).                        |
+| #47        | `GET /me/data`, `DELETE /me` (and clearing the cookie there).                                                   |
+| #49 to #51 | Guardrails. **`ChatModule` stays unmounted**: rule 5 still unmet. Whichever of #49 to #51 lands last mounts it. |
+| #56        | E2E consent flow.                                                                                               |
+| #86        | Security hardening (helmet etc.; `POST /consent` rate limit is in #41, Decision 2).                             |
+| #122       | Fastify `trustProxy`.                                                                                           |
 
-  ```ts
-  async *handle(conversationId: string, rawMessage: string, signal: AbortSignal) {
-    const { text: message } = redact(rawMessage); // rule 1: nothing below sees rawMessage
-    ...
-  ```
-
-  `rawMessage` is used on that line only; everything after it (`insertUserMessage`, `retrieve`, `buildAnswerPrompt`, logs) uses `message`, as today. The controller is unchanged and keeps passing `body.message`. So any caller of `handle` (the controller today, guardrails and evals later) gets redaction for free and cannot opt out. Redacting in the controller instead was rejected: a second caller of `handle` would skip it.
-
-- **No branded `RedactedText` type.** It would mean changing the signatures of `retrieve`, `buildAnswerPrompt` and the provider interfaces (also used by ingestion with KB content, which must not be redacted) for a guarantee the single choke point plus the integration test already give. Revisit if a second pipeline that takes user text appears.
-- **`redact` is called directly, not injected.** It is a pure function with no dependencies (#38 decision). Tests exercise the real redactor, which is what the privacy guarantee needs.
-- **The mapping is dropped.** Only `text` is used. `mapping` is not stored, logged, passed on or kept past the call. #52 will need it for the output echo check and can widen the destructuring then. No `restore()`: the answer reaches the patient with any placeholders the model wrote (#38 decision).
-- **Placeholders are numbered per message.** The prompt is single-turn (#28), so cross-message stability buys nothing yet.
-- **Stored user message = redacted text** (see acceptance criteria). Consequence: conversation history, the `/my-data` export (#36) and anything reading `messages` later show `[NAME_1]` etc. where the patient typed PII. Accepted for privacy; flagged in open questions.
-- **Redaction counts are not logged or stored in this ticket.** `counts` is safe to log under rule 2 (categories and numbers only), but no consumer needs it yet and there is no column for it. #73 (structured logging) or #68 (evals) can add a `categories=` field.
-- **Typed placeholder lookalikes** (`[EMAIL_1]` typed by the patient) are plain text: nothing here reads `mapping` keys out of text, so nothing to do.
-- **Length:** validation stays on the raw input (`CHAT_MESSAGE_MAX`). Redacted text can be slightly longer (`a@b.co` → `[EMAIL_1]`); no re-validation, the prompt has ample room.
-- **Doc comments updated** to say redaction happens in `handle`: `ChatService.handle`, `chat.module.ts` (drop #40 from the gate list), the `app.test.ts` test name, and CLAUDE.md's "Built today" paragraph. `retrieve`, `buildAnswerPrompt` and the provider interfaces keep their "must already be redacted" contract.
-
-**Out of scope:** mounting `ChatModule` in `AppModule` (waits for #41 and #49 to #51); consent (#41); encryption at rest (#45); guardrails (#49 to #51; they will plug into `handle` after the redact line and see redacted text); output PII-echo check (#52); leakage evals (#68); structured logging and tracing (#73, #74); new PII categories or detector changes (#38/#39 territory); conversation history in the prompt.
-
-## Risk
-
-**High-risk under CLAUDE.md (redaction, rule 1).** Tests are written first and the PR calls it out. What can go wrong:
-
-- A path reaches a provider or the DB with raw text. Mitigation: one choke point at the top of `handle`; integration tests inspect every call each recording mock received, and every stored row, for every PII category, on the grounded, no-answer and error paths.
-- A test that passes because the fixture holds no detectable PII. Mitigation: the test first asserts `redact(fixture).counts` is non-zero for every category it claims to cover.
-- Heuristic misses (#38 known limits, e.g. names without a cue) still leak. Not fixable here; the tests use formats the redactor catches, and #68 measures real leakage. The PR states this.
-- Retrieval quality drops slightly when PII-like non-PII is redacted (`I'm Fine`, `3000-4000 IU`). Accepted (#38/#39). `pnpm eval` does not exist yet, so no before/after numbers; say so in the PR.
+Also out: web changes (the web already matches; handling 403 `consent_required` in the chat UI mid-session is a follow-up, see Decision 3), purposes other than `chat`, a migration.
 
 ## Design
 
-### Files
+### Identity (`apps/api/src/identity/`, new)
 
-| File                                              | Change                                                                                                                             |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/api/src/chat/chat.service.ts`               | `handle(conversationId, rawMessage, signal)`: first statement `const { text: message } = redact(rawMessage)`; doc comment updated. |
-| `apps/api/src/chat/chat.service.int.test.ts`      | New `describe('redaction (rule 1)')` block (see testing strategy); PII input added to the "never logs" test.                       |
-| `apps/api/src/chat/chat.int.test.ts`              | One HTTP-level test: PII message through `POST /chat`, both mocks and the stored row checked; PII added to the "never logs" test.  |
-| `apps/api/src/chat/testing/pii-fixtures.ts` (new) | Fictional PII values per category and messages built from them, shared by both int test files.                                     |
-| `apps/api/src/chat/chat.module.ts`                | Comment: gate is now #41, #49 to #51.                                                                                              |
-| `apps/api/src/app.test.ts`                        | Test name: drop "redaction (#40)". Assertion unchanged (still 404).                                                                |
-| `CLAUDE.md`                                       | "Built today": chat module redacts user text before embedding, prompting and storage; still unmounted until #41 and #49 to #51.    |
+- Dependency: **`@fastify/cookie` 11.x** (Fastify org, released 2026-10). CLAUDE.md names it as the cookie plugin. Registered with `secret: COOKIE_SECRET` so cookies are HMAC-signed.
+- New env `COOKIE_SECRET`: `z.string().min(32)`, **required** (ConsentModule is mounted, so the API cannot serve consent without it). Added to `.env.example` and to `vitest.config.ts` test env.
+- `configureApp(app, config)` in `apps/api/src/app.setup.ts`: registers the cookie plugin. Called by `main.ts` and by every test that builds an app, so tests run the real plugin.
+- Cookie `hush_uid` = signed `users.id`. Attributes: `HttpOnly`, `SameSite=Lax`, `Secure`, `Path=/`, `Max-Age` 1 year (`shortcut:` comment; #46 retention may shorten it). `Secure` is always on: Chrome and Firefox treat `http://localhost` as secure (Safari dev may need an override; note in PR).
+- `IdentityGuard`: reads `hush_uid`, `unsignCookie`, validates with `userIdSchema` (uuid). Sets `request.userId` to the id, or `undefined` when absent/forged/malformed. **Never rejects and never trusts any other source.** It does not hit the DB.
+- Move and rename (mechanical): `chat/chat-user.decorator.ts` → `identity/user-id.decorator.ts`; `chatUserId` → `userId`; `@ChatUserId()` → `@UserId()` (401 if not a uuid, unchanged). Reason: consent must not import from `chat/`; dependency points `chat → consent → identity`. `ChatThrottlerGuard` reads `userId`.
+- `TestUserGuard` is deleted; `identity/testing/signed-cookie.ts` exports `signedUserCookie(userId, secret)` for tests.
 
-No new dependency, env var, migration, endpoint or shared-schema change. `ChatController` is unchanged.
+### Consent (`apps/api/src/consent/`, new; `ConsentModule` imported into `AppModule`)
 
-### Code style
+Valid consent, one pure function:
 
 ```ts
-// pii-fixtures.ts: fictional values only; each must be caught by redact() (asserted in the test)
-export const PII = {
-  EMAIL: ['jane.tan@example.com'],
-  PHONE: ['+65 9123 4567', '+44 20 7946 0958'],
-  NRIC: ['S1234567D'],
-  DOB: ['3 March 1990'],
-  NAME: ['Tan Wei Ming', 'Sarah Lim'],
-} satisfies Record<PiiCategory, string[]>;
-
-export const PII_MESSAGE =
-  `My name is Tan Wei Ming, born on 3 March 1990, NRIC S1234567D. ` +
-  `Email jane.tan@example.com or call +65 9123 4567 / +44 20 7946 0958. ` +
-  `Dr Sarah Lim said to ask: what is the clinic opening hours marker-7f3a`;
+/** Valid = the user's latest `purpose` grant is not withdrawn and is for the current notice. */
+export const isConsentValid = (latest: ConsentRow | undefined, currentVersion: string): boolean =>
+  latest !== undefined && latest.withdrawnAt === null && latest.noticeVersion === currentVersion;
 ```
+
+"Latest" = highest `granted_at`, ties broken by `id` (deterministic). `ConsentRepository.latest(userId, purpose)` is the only reader; `ConsentRepository.grant(...)` the only writer. An older-version row does not need withdrawing: a newer row supersedes it, and a stale latest row fails the version check.
+
+**Endpoints** (controller thin, `IdentityGuard` on the controller, bodies validated with `ZodValidationPipe`):
+
+| Method, path    | Request                                                                                                                      | Success                                                                                                                 | Errors                                                                                   |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `GET /consent`  | cookie                                                                                                                       | 200 `consentRecordSchema` for the latest `chat` row if not withdrawn (any version; the web compares the version itself) | 401 no valid cookie; 404 no row, or latest is withdrawn                                  |
+| `POST /consent` | cookie optional; body `grantConsentRequestSchema` narrowed server-side to `noticeVersion: z.literal(PRIVACY_NOTICE_VERSION)` | 201 `consentRecordSchema` of the new row; `Set-Cookie: hush_uid` when a user was created                                | 400 `validationErrorSchema` (bad body or stale version, issue `path: ['noticeVersion']`) |
+
+`POST /consent`, in one transaction: if the cookie's user exists, use it; otherwise (no cookie, forged, or user deleted by #47) **insert a fresh `users` row** (never recreate a deleted id) and set the cookie. Then always insert a new `consents` row (#14: history as rows). Re-granting the same version is allowed and adds a row.
+
+The shared `grantConsentRequestSchema` stays `z.string().min(1)`: the API owns which version is current, and `consentRecordSchema` must keep parsing old versions (export, my-data). The literal narrowing lives in `apps/api/src/consent/`.
+
+**`ConsentGuard`** (in `consent/`, exported for `ChatModule`): no `request.userId` → 401 (Nest default body, as `@ChatUserId()` already returns). Otherwise `isConsentValid(await repo.latest(userId, 'chat'), PRIVACY_NOTICE_VERSION)` false → **403** `consentRequiredErrorSchema`. Required purpose: `chat` only.
+
+`ChatController` guards, in order: `@UseGuards(IdentityGuard, ChatThrottlerGuard, ConsentGuard)`. Throttle before the DB lookup so floods without consent are still IP-limited.
+
+### Shared contract additions (`packages/shared/src/schemas/errors.ts`)
+
+```ts
+/** The 403 body when a chat request has no valid consent for the current notice. */
+export const consentRequiredErrorSchema = z.strictObject({
+  statusCode: z.literal(403),
+  error: z.literal('Forbidden'),
+  code: z.literal('consent_required'),
+});
+```
+
+No user id, version or timestamps in error bodies.
+
+### Data model
+
+No migration. The existing tables and `consents_user_id_idx` cover every query. No partial unique index: rows are history, validity is computed.
+
+### Files touched
+
+| File                                                                         | Change                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/api/package.json`                                                      | add `@fastify/cookie`                                                                                                                                                                                      |
+| `apps/api/src/config/env.ts` (+ test), `.env.example`, `vitest.config.ts`    | `COOKIE_SECRET`                                                                                                                                                                                            |
+| `apps/api/src/app.setup.ts` (new), `main.ts`, `app.module.ts`, `app.test.ts` | cookie plugin; mount `ConsentModule`; assert `GET /consent` 401 and `POST /chat` still 404                                                                                                                 |
+| `apps/api/src/identity/*` (new)                                              | `IdentityGuard`, `@UserId()`, cookie name/options, `testing/signed-cookie.ts`                                                                                                                              |
+| `apps/api/src/consent/*` (new)                                               | `ConsentModule`, controller, service, repository, `isConsentValid`, `ConsentGuard`                                                                                                                         |
+| `apps/api/src/chat/*`                                                        | guards on controller; use `@UserId()`; throttler reads `userId`; delete `chat-user.decorator*`, `testing/test-user.guard.ts`; tests seed consent and send signed cookies; module comment gate = #49 to #51 |
+| `packages/shared/src/schemas/errors.ts` (+ test)                             | `consentRequiredErrorSchema`                                                                                                                                                                               |
+| `CLAUDE.md`                                                                  | "Built today": identity cookie, consent endpoints, guard; chat still unmounted until #49 to #51                                                                                                            |
 
 ## Commands
 
 ```bash
-pnpm --filter @hush/api exec vitest run --project unit src/app.test.ts
-pnpm --filter @hush/api exec vitest run --project int src/chat   # needs Docker
-pnpm test:int
+pnpm --filter @hush/shared build
+pnpm --filter @hush/api exec vitest run --project unit src/consent
+pnpm test:int                      # Testcontainers; needs Docker
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-## Testing strategy
+## Testing strategy (tests first: high-risk)
 
-Tests first. The pipeline needs Postgres (`retrieve` queries pgvector), so pipeline tests are Testcontainers integration tests (`startTestDb`), matching the existing `chat.service.int.test.ts` and `chat.int.test.ts`. Unit-level coverage of detection is the existing `redaction/*.test.ts` suite from #38/#39. Mocks: `MockLlmProvider` and `FakeEmbeddingProvider`, which record calls. Fictional data only.
+**Unit (Vitest):**
 
-"Contains no raw PII" means: for every value in `PII` (and, for phones, its digits-only form), `JSON.stringify(<recorded thing>)` does not contain it, case-insensitive.
+- `isConsentValid`: undefined; withdrawn; stale version; current; current but withdrawn.
+- `IdentityGuard`: valid signed cookie sets `userId`; unsigned, tampered signature, non-uuid value, missing cookie, and an `x-test-user`/`x-user-id` header all leave `userId` undefined; never throws.
+- `ConsentGuard` (repo mocked): no user → 401; no row / withdrawn / stale → 403 body parses with `consentRequiredErrorSchema`; valid → passes.
+- Shared: `consentRequiredErrorSchema` accepts the exact body, rejects extra keys.
+- Env: `COOKIE_SECRET` missing or under 32 chars fails boot.
 
-**`chat.service.int.test.ts`, `describe('redaction (rule 1)')`:**
+**Integration (Testcontainers, real Fastify app via `configureApp`, `inject`):**
 
-- **Fixture sanity:** `redact(PII_MESSAGE).counts` is at least 1 for every `PiiCategory`, and `redact(PII_MESSAGE).text` contains no `PII` value. (Guards against a fixture that tests nothing.)
-- **Grounded path, all categories in one message:** seed a chunk whose text is `redact(PII_MESSAGE).text` (so `FakeEmbeddingProvider` passes the threshold on the redacted query and the LLM is actually called); run `handle(cid, PII_MESSAGE)`. Assert: the embedder received exactly one `query` call, equal to the redacted text, with no raw PII; the LLM received exactly one call whose `system` and `messages` contain no raw PII and do contain `[EMAIL_1]`, `[PHONE_1]`, `[NRIC_1]`, `[DOB_1]`, `[NAME_1]`; the stored user row's `content` equals the redacted text; no stored row contains raw PII; the stream ends in `done`.
-- **Each category on its own** (`it.each` over `PiiCategory`, a short message with that category's values): embedder and LLM calls contain none of them.
-- **No-answer path** (nothing seeded passes the threshold): embedder call has no raw PII; LLM not called; stored rows have no raw PII.
-- **Error paths:** with an LLM that throws `LlmError`, and an embedder that throws `EmbeddingError` after recording its input: recorded inputs and stored rows have no raw PII; the `error` event carries a code only.
-- **Never logs:** the existing "never logs message content" test also runs `PII_MESSAGE` through the grounded and error paths and asserts no `PII` value appears in any Logger or console call.
-- Existing tests stay green unchanged (`QUESTION` has no PII, so `redact` returns it as is).
+- `POST /consent` with no cookie → 201, body parses as `consentRecordSchema`, `Set-Cookie` is `HttpOnly; Secure; SameSite=Lax`, one `users` and one `consents` row.
+- Then `GET /consent` with that cookie → 200 same record. Without cookie → 401. Forged cookie (other uuid, bad signature) → 401.
+- `POST` with `noticeVersion: 'v0'` → 400 validation body, no row written; `purpose: 'other'` or extra key → 400.
+- Cookie for a deleted user → `POST` creates a **new** user id and resets the cookie; `GET` → 401/404, never another user's record.
+- Latest row withdrawn (set directly in the DB) → `GET` 404.
+- **Re-consent:** seed latest row `v0` (or the current version minus one) → `GET` returns it (web shows the screen), chat → 403; `POST` current version → chat passes the guard.
+- **Privacy (guard blocks):** test-built app with `ChatModule` + recording `MockLlmProvider`/`FakeEmbeddingProvider`: chat with no cookie → 401, no consent → 403, withdrawn → 403, stale → 403; in every case **zero provider calls and zero rows in `conversations`/`messages`**. Valid consent → 200 stream (existing chat tests, now seeded with consent).
+- User A's cookie never reads user B's consent.
+- No log line contains the cookie value or user id from these endpoints (spy on Logger, as #40 does).
 
-**`chat.int.test.ts` (real Fastify):**
+## Non-negotiables touched
 
-- `POST /chat` with `{ message: PII_MESSAGE }` (chunk seeded with the redacted text): 200 SSE ending in `done`; the overridden `MockLlmProvider` and `FakeEmbeddingProvider` instances received no raw PII; the stored user row is the redacted text. This proves the controller path cannot bypass the choke point.
-- The existing "never logs" test also posts `PII_MESSAGE`.
-
-`chat.int.test.ts` currently builds `FakeEmbeddingProvider` inline in `build()`; keep a reference to it so the test can read `calls`.
+- **Rule 3 (consent, high-risk):** this ticket is the enforcement. PR description calls it out and states chat is still unmounted.
+- **Rule 2:** consent endpoints log nothing user-identifying; error bodies carry no ids.
+- **Rule 4:** no audit writes here (#43), so nothing can update/delete `audit_logs`.
+- **Rule 8:** `COOKIE_SECRET` from env, zod-validated, in `.env.example` with a placeholder only.
 
 ## Boundaries
 
-- Always: tests first; fictional PII only; redaction as the first statement of `handle`; assert fixtures are actually detected; log ids and categories only.
-- Ask first: storing or logging the mapping or counts; changing provider or `retrieve` signatures; changing `redact()` detectors; mounting `ChatModule`.
-- Never: pass `rawMessage` anywhere past the redact line; persist, log or send the mapping; put real PII in tests; weaken or skip an existing test; mount `ChatModule` in `AppModule`.
+- Always: tests first; one reader/writer for consents (repository); identity only from the signed cookie; fail closed (any doubt → 401/403).
+- Ask first: mounting `ChatModule`; any migration; changing the shared consent contract the web already uses; any dependency beyond `@fastify/cookie`; writing to `audit_logs` before #43.
+- Never: accept a user id from a header, body or query; recreate a deleted user's id; let a stale-version or withdrawn consent pass the guard.
 
-## Success criteria
+## Decisions
 
-- `pnpm lint && pnpm typecheck && pnpm test && pnpm build` and `pnpm test:int` pass.
-- Every case in the testing strategy has a test, and the new redaction tests fail if the redact line is removed (check once by hand during the build).
-- `ChatService.handle` redacts before any DB write, embedding or LLM call; nothing after the redact line references the raw message.
-- `POST /chat` still returns 404 in `AppModule`.
-- The PR notes: high-risk (redaction, rule 1); stored user text is redacted; mapping dropped and counts not logged; #38 heuristic limits still apply; no eval numbers because `pnpm eval` does not exist yet.
+(Resolved from the open questions by the user.)
 
-## Open questions
+1. **Audit entry on consent grant:** deferred to #43. No audit write in #41.
+2. **Abuse of `POST /consent`:** per-IP rate limit in #41 using the installed `@nestjs/throttler`, following the `chatThrottlers` pattern in `apps/api/src/chat/` (JSON 429 `rateLimitErrorSchema` body with `Retry-After`, in-memory counters). New env `CONSENT_RATE_LIMIT_PER_IP` (default 10 per minute), in `.env.example`. #86 no longer owns this.
+3. **403 `consent_required` in the chat UI:** out of scope, follow-up ticket. The web stays untouched.
+4. **Cookie `hush_uid` lifetime:** 1 year until retention ticket #46 revisits it.
 
-None blocking. Decided here, change before the build if you disagree:
-
-1. **Store redacted text, not raw.** The patient's own history and `/my-data` export will show placeholders. The alternative (raw text stored, encrypted by #45) would keep a faithful record for the patient but means raw PII sits in Neon in plaintext until #45 lands.
-2. **Redaction counts are not logged** in this ticket (left for #73 / #68).
-3. **Guardrails (#49 to #51) will see redacted text.** Fine for emergency, diagnosis and dosage cues (none are PII categories), but those tickets should confirm their classifier works on placeholdered input.
+Added acceptance criterion: `POST /consent` is rate limited per IP and returns a JSON 429 with `Retry-After` when exceeded (test: N+1 POSTs from one IP, the last is 429 and creates no `users` row).

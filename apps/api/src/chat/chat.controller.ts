@@ -2,14 +2,17 @@ import type { OutgoingHttpHeaders } from 'node:http';
 import { Body, Controller, Logger, Post, Res, UseGuards } from '@nestjs/common';
 import { chatRequestSchema, type ChatRequest } from '@hush/shared';
 import type { FastifyReply } from 'fastify';
+import { ConsentGuard } from '../consent/consent.guard.js';
+import { IdentityGuard } from '../identity/identity.guard.js';
+import { UserId } from '../identity/user-id.decorator.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
-import { ChatThrottlerGuard } from './chat-throttler.guard.js';
-import { ChatUserId } from './chat-user.decorator.js';
+import { JsonThrottlerGuard } from '../common/json-throttler.guard.js';
 import { ChatService } from './chat.service.js';
 import { sseFrame } from './sse.js';
 
 @Controller('chat')
-@UseGuards(ChatThrottlerGuard)
+// Order matters: identity, then throttle (so unauthenticated floods are limited), then consent.
+@UseGuards(IdentityGuard, JsonThrottlerGuard, ConsentGuard)
 export class ChatController {
   private readonly logger = new Logger(ChatController.name);
 
@@ -18,7 +21,7 @@ export class ChatController {
   @Post()
   async post(
     @Body(new ZodValidationPipe(chatRequestSchema)) body: ChatRequest,
-    @ChatUserId() userId: string,
+    @UserId() userId: string,
     @Res() reply: FastifyReply,
   ): Promise<void> {
     // Before hijack, so an unknown or not-owned id is a normal JSON 404.

@@ -16,17 +16,25 @@ export const envSchema = z.object({
   // Requests per minute on POST /chat, per user id and per client IP.
   CHAT_RATE_LIMIT_PER_USER: z.coerce.number().int().min(1).default(10),
   CHAT_RATE_LIMIT_PER_IP: z.coerce.number().int().min(1).default(30),
+  // Requests per minute on POST /consent, per client IP.
+  CONSENT_RATE_LIMIT_PER_IP: z.coerce.number().int().min(1).default(10),
+  // Signs the consent cookie (HMAC). Required: the consent routes cannot work without it.
+  COOKIE_SECRET: z
+    .string()
+    .min(32)
+    .refine((v) => !v.startsWith('replace-with'), 'COOKIE_SECRET is still the placeholder'),
 });
 
 export type Env = z.infer<typeof envSchema>;
 
-// `KEY=` in .env yields '': drop it for the DB vars, VOYAGE_API_KEY, the ANTHROPIC_* vars and the CHAT_RATE_LIMIT_* vars so it reads as unset (key absent; ANTHROPIC_MODEL and the rate limits fall back to their defaults).
+// `KEY=` in .env yields '': drop it for the DB vars, VOYAGE_API_KEY, the ANTHROPIC_* vars and the CHAT_RATE_LIMIT_* and CONSENT_RATE_LIMIT_* vars so it reads as unset (key absent; ANTHROPIC_MODEL and the rate limits fall back to their defaults).
 const blankIsUnset = ([key, value]: [string, unknown]): boolean =>
   !(
     (key.startsWith('DATABASE_URL') ||
       key === 'VOYAGE_API_KEY' ||
       key.startsWith('ANTHROPIC_') ||
-      key.startsWith('CHAT_RATE_LIMIT_')) &&
+      key.startsWith('CHAT_RATE_LIMIT_') ||
+      key.startsWith('CONSENT_RATE_LIMIT_')) &&
     value === ''
   );
 

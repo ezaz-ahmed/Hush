@@ -5,20 +5,22 @@ import { Test } from '@nestjs/testing';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { rateLimitErrorSchema } from '@hush/shared';
+import { PRIVACY_NOTICE_VERSION, rateLimitErrorSchema } from '@hush/shared';
+import { configureApp } from '../app.setup.js';
 import { DB, type Db } from '../database/database.module.js';
 import * as schema from '../database/schema.js';
-import { chunks, documents, messages, users } from '../database/schema.js';
+import { chunks, consents, documents, messages, users } from '../database/schema.js';
 import { startTestDb, type TestDb } from '../database/testing/test-db.js';
+import { signedUserCookie } from '../identity/testing/signed-cookie.js';
 import { FakeEmbeddingProvider } from '../embedding/fake-embedding-provider.js';
 import { MockLlmProvider } from '../llm/mock-llm-provider.js';
+import { JsonThrottlerGuard } from '../common/json-throttler.guard.js';
 import { ChatController } from './chat.controller.js';
-import { ChatThrottlerGuard } from './chat-throttler.guard.js';
 import { ChatModule } from './chat.module.js';
 import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
-import { TestUserGuard } from './testing/test-user.guard.js';
 
 // FakeEmbeddingProvider only passes the retrieval threshold when chunk text equals the query.
+const SECRET = 'test-cookie-secret-at-least-32-characters-long';
 const QUESTION = 'what is the clinic opening hours marker-7f3a';
 const PER_USER = 2;
 const PER_IP = 3;
@@ -40,7 +42,7 @@ describe('POST /chat rate limiting (real Postgres, real Fastify)', () => {
       remoteAddress: opts.ip ?? IP_1,
       headers: {
         'content-type': 'application/json',
-        ...(opts.user ? { 'x-test-user': opts.user } : {}),
+        ...(opts.user ? { cookie: signedUserCookie(opts.user, SECRET) } : {}),
       },
       payload: JSON.stringify(opts.body ?? { message: QUESTION }),
     });
@@ -57,6 +59,13 @@ describe('POST /chat rate limiting (real Postgres, real Fastify)', () => {
     const u = await testDb.db.insert(users).values([{}, {}]).returning();
     userA = u[0]?.id ?? '';
     userB = u[1]?.id ?? '';
+    await testDb.db.insert(consents).values(
+      u.map((x) => ({
+        userId: x.id,
+        purpose: 'chat' as const,
+        noticeVersion: PRIVACY_NOTICE_VERSION,
+      })),
+    );
     const [doc] = await testDb.db
       .insert(documents)
       .values({
@@ -85,7 +94,15 @@ describe('POST /chat rate limiting (real Postgres, real Fastify)', () => {
       imports: [
         ConfigModule.forRoot({
           ignoreEnvFile: true,
-          load: [() => ({ CHAT_RATE_LIMIT_PER_USER: PER_USER, CHAT_RATE_LIMIT_PER_IP: PER_IP })],
+          isGlobal: true,
+          load: [
+            () => ({
+              COOKIE_SECRET: SECRET,
+              CHAT_RATE_LIMIT_PER_USER: PER_USER,
+              CHAT_RATE_LIMIT_PER_IP: PER_IP,
+              CONSENT_RATE_LIMIT_PER_IP: 1000,
+            }),
+          ],
         }),
         ChatModule,
       ],
@@ -98,7 +115,7 @@ describe('POST /chat rate limiting (real Postgres, real Fastify)', () => {
       .useValue(embedder)
       .compile();
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
-    app.useGlobalGuards(new TestUserGuard());
+    await configureApp(app);
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
   });
@@ -168,7 +185,7 @@ describe('POST /chat rate limiting (real Postgres, real Fastify)', () => {
 
   it('the guard is on the chat controller only (GET /health is not throttled)', () => {
     const guards: unknown[] = Reflect.getMetadata('__guards__', ChatController) ?? [];
-    expect(guards).toContain(ChatThrottlerGuard);
+    expect(guards).toContain(JsonThrottlerGuard);
   });
 
   it('a 429 logs nothing containing the IP, user id or message', async () => {

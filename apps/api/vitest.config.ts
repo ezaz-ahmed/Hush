@@ -7,7 +7,10 @@ export default defineConfig({
   test: {
     setupFiles: ['reflect-metadata'],
     // Fake URL: the pool is lazy, and process env beats a developer's real .env.
-    env: { DATABASE_URL: 'postgresql://test:test@localhost:5432/hush_test' },
+    env: {
+      DATABASE_URL: 'postgresql://test:test@localhost:5432/hush_test',
+      COOKIE_SECRET: 'test-cookie-secret-0123456789-abcdefghij',
+    },
     projects: [
       {
         extends: true,

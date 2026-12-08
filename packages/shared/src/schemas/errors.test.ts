@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { rateLimitErrorSchema, validationErrorSchema, validationIssueSchema } from './errors.js';
+import {
+  consentRequiredErrorSchema,
+  rateLimitErrorSchema,
+  validationErrorSchema,
+  validationIssueSchema,
+} from './errors.js';
 
 const body = {
   statusCode: 400,
@@ -61,5 +66,23 @@ describe('rateLimitErrorSchema', () => {
     ['no retryAfter', { statusCode: 429, error: 'Too Many Requests' }],
   ])('rejects %s', (_name, value) => {
     expect(rateLimitErrorSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('consentRequiredErrorSchema', () => {
+  const denied = { statusCode: 403, error: 'Forbidden', code: 'consent_required' };
+
+  it('accepts the exact 403 body', () => {
+    expect(consentRequiredErrorSchema.parse(denied)).toEqual(denied);
+  });
+
+  it.each([
+    ['an extra key', { ...denied, userId: 'u1' }],
+    ['another status', { ...denied, statusCode: 401 }],
+    ['another error name', { ...denied, error: 'Nope' }],
+    ['another code', { ...denied, code: 'other' }],
+    ['no code', { statusCode: 403, error: 'Forbidden' }],
+  ])('rejects %s', (_name, value) => {
+    expect(consentRequiredErrorSchema.safeParse(value).success).toBe(false);
   });
 });

@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chatRequestSchema, healthStatusSchema, validationErrorSchema } from '@hush/shared';
 import { z } from 'zod';
+import { configureApp } from './app.setup.js';
 import { AppModule } from './app.module.js';
 import { validateEnv } from './config/env.js';
 import { ZodValidationPipe } from './common/zod-validation.pipe.js';
@@ -29,6 +30,7 @@ describe('app', () => {
       controllers: [EchoController],
     }).compile();
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
+    await configureApp(app);
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
   });
@@ -65,6 +67,10 @@ describe('app', () => {
         payload: chatRequestSchema.parse({ message: 'How long does shipping take?' }),
       });
     expect(res.statusCode).toBe(404);
+  });
+
+  it('GET /consent without a cookie returns 401', async () => {
+    expect((await inject('/consent')).statusCode).toBe(401);
   });
 
   it('validates a routed body: good body gets 201', async () => {
