@@ -21,7 +21,8 @@ import { MockLlmProvider } from '../llm/mock-llm-provider.js';
 import { NO_ANSWER_TEXT } from '../prompts/no-answer.js';
 import { redact } from '../redaction/redact.js';
 import { ChatModule } from './chat.module.js';
-import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { classifierReplying } from './testing/classifier-mock.js';
 import { expectNoPii, PII_MESSAGE } from './testing/pii-fixtures.js';
 
 // FakeEmbeddingProvider only passes the retrieval threshold when chunk text equals the query.
@@ -75,6 +76,8 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
       .useValue(db)
       .overrideProvider(LLM_PROVIDER)
       .useValue(provider)
+      .overrideProvider(CLASSIFIER_LLM_PROVIDER)
+      .useValue(classifierReplying('allowed'))
       .overrideProvider(EMBEDDING_PROVIDER)
       .useValue(embedder)
       .compile();

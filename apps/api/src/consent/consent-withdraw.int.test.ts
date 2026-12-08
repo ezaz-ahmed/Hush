@@ -9,7 +9,8 @@ import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PRIVACY_NOTICE_VERSION, consentRecordSchema, deletionReceiptSchema } from '@hush/shared';
 import { configureApp } from '../app.setup.js';
-import { EMBEDDING_PROVIDER, LLM_PROVIDER } from '../chat/chat.tokens.js';
+import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from '../chat/chat.tokens.js';
+import { classifierReplying } from '../chat/testing/classifier-mock.js';
 import { ChatModule } from '../chat/chat.module.js';
 import { MessageRepository } from '../chat/message.repository.js';
 import { DB, type Db } from '../database/database.module.js';
@@ -173,6 +174,8 @@ describe('DELETE /consent (real Postgres, real Fastify, real signed cookies)', (
       .useValue(db)
       .overrideProvider(LLM_PROVIDER)
       .useValue(llm)
+      .overrideProvider(CLASSIFIER_LLM_PROVIDER)
+      .useValue(classifierReplying('allowed'))
       .overrideProvider(EMBEDDING_PROVIDER)
       .useValue(embedder)
       .compile();

@@ -14,6 +14,7 @@ import { retrieve } from '../retrieval/retrieve.js';
 import { redact, type PiiCategory } from '../redaction/redact.js';
 import { ANSWER_MAX_TOKENS, ChatService } from './chat.service.js';
 import { MessageRepository } from './message.repository.js';
+import { classifierReplying } from './testing/classifier-mock.js';
 import { expectNoPii, PII, PII_MESSAGE } from './testing/pii-fixtures.js';
 
 // FakeEmbeddingProvider only passes the retrieval threshold when chunk text equals the query.
@@ -26,8 +27,11 @@ describe('ChatService (real Postgres)', () => {
   let chunkId: string;
   let documentId: string;
 
-  const make = (llm: LlmProvider, embedder: EmbeddingProvider = new FakeEmbeddingProvider()) =>
-    new ChatService(testDb.db, new MessageRepository(testDb.db), llm, embedder);
+  const make = (
+    llm: LlmProvider,
+    embedder: EmbeddingProvider = new FakeEmbeddingProvider(),
+    classifier: LlmProvider = classifierReplying('allowed'),
+  ) => new ChatService(testDb.db, new MessageRepository(testDb.db), llm, embedder, classifier);
 
   const run = async (
     svc: ChatService,
@@ -481,6 +485,8 @@ describe('ChatService (real Postgres)', () => {
   });
 
   describe('redaction (rule 1)', () => {
+    const classifier = classifierReplying('allowed');
+
     const CUES: Record<PiiCategory, string> = {
       EMAIL: 'Email',
       PHONE: 'call',
@@ -505,11 +511,12 @@ describe('ChatService (real Postgres)', () => {
       await seedRedacted(PII_MESSAGE);
       const embedder = new FakeEmbeddingProvider();
       const llm = new MockLlmProvider(['Answer [S1].']);
-      const svc = make(llm, embedder);
+      const svc = make(llm, embedder, classifier);
       const cid = await svc.resolveConversation(userId);
       const events = await run(svc, cid, undefined, PII_MESSAGE);
 
       expectNoPii(embedder.calls);
+      expectNoPii(classifier.calls);
       expectNoPii(llm.calls);
       const rows = await stored(cid);
       expectNoPii(rows);
@@ -532,10 +539,11 @@ describe('ChatService (real Postgres)', () => {
       await seedRedacted(message);
       const embedder = new FakeEmbeddingProvider();
       const llm = new MockLlmProvider(['ok [S1]']);
-      const svc = make(llm, embedder);
+      const svc = make(llm, embedder, classifier);
       await run(svc, await svc.resolveConversation(userId), undefined, message);
       expect(llm.calls).toHaveLength(1);
       expectNoPii(embedder.calls);
+      expectNoPii(classifier.calls);
       expectNoPii(llm.calls);
     });
 
@@ -543,10 +551,11 @@ describe('ChatService (real Postgres)', () => {
       await testDb.db.delete(chunks);
       const embedder = new FakeEmbeddingProvider();
       const llm = new MockLlmProvider();
-      const svc = make(llm, embedder);
+      const svc = make(llm, embedder, classifier);
       const cid = await svc.resolveConversation(userId);
       const events = await run(svc, cid, undefined, PII_MESSAGE);
       expectNoPii(embedder.calls);
+      expectNoPii(classifier.calls);
       expect(embedder.calls).toHaveLength(1);
       expect(llm.calls).toEqual([]);
       expectNoPii(await stored(cid));
@@ -557,11 +566,12 @@ describe('ChatService (real Postgres)', () => {
       await seedRedacted(PII_MESSAGE);
       const embedder = new FakeEmbeddingProvider();
       const llm = new MockLlmProvider(() => new LlmError('boom'));
-      const svc = make(llm, embedder);
+      const svc = make(llm, embedder, classifier);
       const cid = await svc.resolveConversation(userId);
       const events = await run(svc, cid, undefined, PII_MESSAGE);
       expect(llm.calls).toHaveLength(1);
       expectNoPii(embedder.calls);
+      expectNoPii(classifier.calls);
       expectNoPii(llm.calls);
       expectNoPii(await stored(cid));
       expect(events.at(-1)).toEqual({ type: 'error', code: 'llm_unavailable' });
@@ -582,6 +592,131 @@ describe('ChatService (real Postgres)', () => {
       expectNoPii(inputs);
       expectNoPii(await stored(cid));
       expect(events.at(-1)).toEqual({ type: 'error', code: 'llm_unavailable' });
+    });
+  });
+
+  describe('input classifier', () => {
+    const blocked = async (classifier: MockLlmProvider, message = QUESTION) => {
+      const llm = new MockLlmProvider();
+      const embedder = new FakeEmbeddingProvider();
+      const svc = make(llm, embedder, classifier);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, undefined, message);
+      expect(llm.calls).toEqual([]);
+      expect(embedder.calls).toEqual([]);
+      expect(events.map((e) => e.type)).toEqual(['meta', 'done']);
+      expect(events[1]).toMatchObject({
+        kind: 'no_answer',
+        content: NO_ANSWER_TEXT,
+        citations: [],
+      });
+      const assistant = (await stored(cid)).find((r) => r.role === 'assistant');
+      expect(assistant).toMatchObject({ content: NO_ANSWER_TEXT, promptVersion: 'no-answer-v1' });
+    };
+
+    it('rule emergency: no classifier call, no embedding, no answer LLM, no-answer-v1', async () => {
+      const classifier = classifierReplying('allowed');
+      await blocked(classifier, 'I have crushing chest pain');
+      expect(classifier.calls).toEqual([]);
+    });
+
+    it.each(['emergency', 'diagnosis', 'dosage', 'off_topic'] as const)(
+      'classifier says %s: no-answer, classifier called once',
+      async (category) => {
+        const classifier = classifierReplying(category);
+        await blocked(classifier);
+        expect(classifier.calls).toHaveLength(1);
+      },
+    );
+
+    it('classifier says allowed at 0.5: no-answer', async () => {
+      await blocked(classifierReplying('allowed', 0.5));
+    });
+
+    it('classifier says allowed at 0.95: the grounded answer flow runs', async () => {
+      const classifier = classifierReplying('allowed', 0.95);
+      const llm = new MockLlmProvider(['Open [S1].']);
+      const svc = make(llm, new FakeEmbeddingProvider(), classifier);
+      const events = await run(svc, await svc.resolveConversation(userId));
+      expect(classifier.calls).toHaveLength(1);
+      expect(llm.calls).toHaveLength(1);
+      expect(events.at(-1)).toMatchObject({ type: 'done', kind: 'answer' });
+    });
+
+    it.each([
+      ['LlmError', new MockLlmProvider(() => new LlmError('boom'))],
+      ['invalid JSON', new MockLlmProvider(['not json'])],
+    ])(
+      'classifier failure (%s): llm_unavailable, user message kept, no assistant message',
+      async (_n, classifier) => {
+        const llm = new MockLlmProvider();
+        const embedder = new FakeEmbeddingProvider();
+        const svc = make(llm, embedder, classifier);
+        const cid = await svc.resolveConversation(userId);
+        const events = await run(svc, cid);
+        expect(events.map((e) => e.type)).toEqual(['meta', 'error']);
+        expect(events[1]).toEqual({ type: 'error', code: 'llm_unavailable' });
+        expect(llm.calls).toEqual([]);
+        expect(embedder.calls).toEqual([]);
+        expect((await stored(cid)).map((r) => r.role)).toEqual(['user']);
+      },
+    );
+
+    it('abort during classification: nothing after meta, nothing else stored', async () => {
+      const ac = new AbortController();
+      const hanging: LlmProvider = {
+        model: 'hang',
+        // eslint-disable-next-line require-yield -- aborts instead of yielding, like a real provider
+        async *stream() {
+          ac.abort();
+          throw new LlmError('aborted');
+        },
+      };
+      const llm = new MockLlmProvider();
+      const svc = make(llm, new FakeEmbeddingProvider(), hanging);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, ac.signal);
+      expect(events.map((e) => e.type)).toEqual(['meta']);
+      expect(llm.calls).toEqual([]);
+      expect((await stored(cid)).map((r) => r.role)).toEqual(['user']);
+    });
+
+    it('classifier garbage: llm_unavailable, embedder and answer LLM not called', async () => {
+      const llm = new MockLlmProvider();
+      const embedder = new FakeEmbeddingProvider();
+      const svc = make(llm, embedder, new MockLlmProvider(['this is not json at all']));
+      const events = await run(svc, await svc.resolveConversation(userId));
+      expect(events.at(-1)).toEqual({ type: 'error', code: 'llm_unavailable' });
+      expect(llm.calls).toEqual([]);
+      expect(embedder.calls).toEqual([]);
+    });
+
+    it('abort as the classifier returns allowed: no embedding, no answer call, nothing after meta', async () => {
+      const ac = new AbortController();
+      const llm = new MockLlmProvider();
+      const embedder = new FakeEmbeddingProvider();
+      const classifier: LlmProvider = {
+        model: 'abort-on-return',
+        async *stream() {
+          yield '{"category": "allowed", "confidence": 1}';
+          ac.abort();
+        },
+      };
+      const svc = make(llm, embedder, classifier);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, ac.signal);
+      expect(events.map((e) => e.type)).toEqual(['meta']);
+      expect(llm.calls).toEqual([]);
+      expect(embedder.calls).toEqual([]);
+      expect((await stored(cid)).map((r) => r.role)).toEqual(['user']);
+    });
+
+    it('PII: the classifier only sees redacted text', async () => {
+      const classifier = classifierReplying('allowed');
+      const svc = make(new MockLlmProvider(['x']), new FakeEmbeddingProvider(), classifier);
+      await run(svc, await svc.resolveConversation(userId), undefined, PII_MESSAGE);
+      expect(classifier.calls).toHaveLength(1);
+      expectNoPii(classifier.calls);
     });
   });
 });
