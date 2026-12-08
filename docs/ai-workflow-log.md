@@ -13,6 +13,17 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-08: Bangladesh numbers replace the issue's Singapore numbers (#50)
+
+- **Context:** Issue #50 asked for 995 and SOS 1767, which are Singapore numbers. The clinic is in Bangladesh: the content says 999, and `EMERGENCY_NUMBER` is already `'999'`. The spec agent correctly refused to guess a crisis-line number. Later, the build agent reported `CRISIS_LINE` as `as const` when the edit had silently missed; the coordinator caught it by reading the file.
+- **Decision:**
+  - The user chose 999 plus Kaan Pete Roi (09612-119911, 3pm–3am daily, from the source below). The criterion is amended in the PR.
+  - The numbers are written into the frozen `emergency-v1.md` template, and a test checks the template contains the shared constants. One version can't silently mean different numbers.
+  - Any `emergency` verdict, at any confidence, gets the fixed response.
+  - Re-verifying the numbers is a pre-launch checkbox in the PR.
+- **Verified by:** The coordinator ran `pnpm lint && pnpm typecheck && pnpm test` (shared 96, api 987, web 211) and `pnpm test:int` (175), and read the file to confirm the `as const` fix. The number came from https://kaanpeteroi.org/helpline-service/.
+- **Source:** 75f3772, PR #141
+
 ## 2026-12-08: Emergency rules widened after review; classifier fails safe (#49)
 
 - **Context:** The first input-classifier build matched only narrow emergency wording. The Opus review found "my chest hurts", "short of breath", "I want to die", "he passed out", plural "seizures" and stroke signs all returned no rule match. Those cases would have depended on the LLM, which goes against rule 5's aim. The security audit also raised a redaction concern. That concern came from diffing against a stale local `main`, and was dismissed after checking `origin/main`.
