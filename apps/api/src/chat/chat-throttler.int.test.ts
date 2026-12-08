@@ -17,7 +17,8 @@ import { MockLlmProvider } from '../llm/mock-llm-provider.js';
 import { JsonThrottlerGuard } from '../common/json-throttler.guard.js';
 import { ChatController } from './chat.controller.js';
 import { ChatModule } from './chat.module.js';
-import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { classifierReplying } from './testing/classifier-mock.js';
 
 // FakeEmbeddingProvider only passes the retrieval threshold when chunk text equals the query.
 const SECRET = 'test-cookie-secret-at-least-32-characters-long';
@@ -111,6 +112,8 @@ describe('POST /chat rate limiting (real Postgres, real Fastify)', () => {
       .useValue(db)
       .overrideProvider(LLM_PROVIDER)
       .useValue(llm)
+      .overrideProvider(CLASSIFIER_LLM_PROVIDER)
+      .useValue(classifierReplying('allowed'))
       .overrideProvider(EMBEDDING_PROVIDER)
       .useValue(embedder)
       .compile();

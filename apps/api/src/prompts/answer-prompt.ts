@@ -21,7 +21,7 @@ export interface AnswerPrompt {
 }
 
 // `&` first, so `&lt;` in data becomes `&amp;lt;` and cannot be read back as `<`.
-const escapeText = (s: string): string =>
+export const escapeText = (s: string): string =>
   s
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')

@@ -14,7 +14,8 @@ import { FakeEmbeddingProvider } from '../embedding/fake-embedding-provider.js';
 import { signedUserCookie } from '../identity/testing/signed-cookie.js';
 import { MockLlmProvider } from '../llm/mock-llm-provider.js';
 import { ChatModule } from './chat.module.js';
-import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { classifierReplying } from './testing/classifier-mock.js';
 
 const SECRET = 'test-cookie-secret-at-least-32-characters-long';
 const QUESTION = 'what is the clinic opening hours marker-7f3a';
@@ -98,6 +99,8 @@ describe('POST /chat consent enforcement (real Postgres, real Fastify, real cook
       .useValue(db)
       .overrideProvider(LLM_PROVIDER)
       .useValue(llm)
+      .overrideProvider(CLASSIFIER_LLM_PROVIDER)
+      .useValue(classifierReplying('allowed'))
       .overrideProvider(EMBEDDING_PROVIDER)
       .useValue(embedder)
       .compile();

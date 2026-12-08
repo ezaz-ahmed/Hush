@@ -7,7 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PRIVACY_NOTICE_VERSION } from '@hush/shared';
 import { configureApp } from '../app.setup.js';
 import { ChatModule } from '../chat/chat.module.js';
-import { EMBEDDING_PROVIDER, LLM_PROVIDER } from '../chat/chat.tokens.js';
+import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from '../chat/chat.tokens.js';
+import { classifierReplying } from '../chat/testing/classifier-mock.js';
 import { DB, type Db } from '../database/database.module.js';
 import * as schema from '../database/schema.js';
 import { startTestDb, type TestDb } from '../database/testing/test-db.js';
@@ -59,6 +60,8 @@ describe('POST /consent limit with ChatModule and ConsentModule in one app', () 
       .useValue(db)
       .overrideProvider(LLM_PROVIDER)
       .useValue(new MockLlmProvider([]))
+      .overrideProvider(CLASSIFIER_LLM_PROVIDER)
+      .useValue(classifierReplying('allowed'))
       .overrideProvider(EMBEDDING_PROVIDER)
       .useValue(new FakeEmbeddingProvider())
       .compile();

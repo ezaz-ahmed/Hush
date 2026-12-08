@@ -9,7 +9,7 @@ import { AnthropicLlmProvider } from '../llm/anthropic-llm-provider.js';
 import { chatThrottlers } from './chat-throttlers.js';
 import { ChatController } from './chat.controller.js';
 import { ChatService } from './chat.service.js';
-import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
 import { MessageRepository } from './message.repository.js';
 
 // Not imported into AppModule until guardrails land (#49-#51).
@@ -45,6 +45,7 @@ import { MessageRepository } from './message.repository.js';
         });
       },
     },
+    { provide: CLASSIFIER_LLM_PROVIDER, useExisting: LLM_PROVIDER },
     {
       provide: EMBEDDING_PROVIDER,
       inject: [ConfigService],

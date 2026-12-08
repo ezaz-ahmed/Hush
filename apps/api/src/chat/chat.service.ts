@@ -2,12 +2,13 @@ import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { ChatEvent } from '@hush/shared';
 import { DB, type Db } from '../database/database.module.js';
 import { EmbeddingError, type EmbeddingProvider } from '../embedding/embedding-provider.js';
+import { classifyInput, shouldAnswer } from '../guardrails/classify.js';
 import { LlmError, type LlmProvider } from '../llm/llm-provider.js';
 import { buildAnswerPrompt, type AnswerSource } from '../prompts/answer-prompt.js';
 import { NO_ANSWER_TEXT, NO_ANSWER_VERSION } from '../prompts/no-answer.js';
 import { redact } from '../redaction/redact.js';
 import { retrieve, type RetrievedChunk } from '../retrieval/retrieve.js';
-import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
 import { checkCitations } from './citations.js';
 import { MessageRepository } from './message.repository.js';
 
@@ -24,6 +25,7 @@ export class ChatService {
     private readonly messages: MessageRepository,
     @Inject(LLM_PROVIDER) private readonly llm: LlmProvider,
     @Inject(EMBEDDING_PROVIDER) private readonly embedder: EmbeddingProvider,
+    @Inject(CLASSIFIER_LLM_PROVIDER) private readonly classifierLlm: LlmProvider,
   ) {}
 
   /**
@@ -38,7 +40,8 @@ export class ChatService {
   }
 
   /**
-   * Pipeline: store user message, meta, retrieve, (no chunks: fixed no-answer, no LLM), prompt,
+   * Pipeline: store user message, meta, classify (not `allowed` with enough confidence: fixed
+   * no-answer, no retrieval, no answer LLM), retrieve, (no chunks: fixed no-answer, no LLM), prompt,
    * stream, check citations, store assistant message, done. Redacts the raw message first: this is
    * the single choke point (rule 1), so storage, embedding and the prompt only see the redacted
    * text, and the placeholder mapping is discarded. On abort it returns silently. Failures after
@@ -54,6 +57,14 @@ export class ChatService {
     try {
       const userMessageId = await this.messages.insertUserMessage(conversationId, message);
       yield { type: 'meta', conversationId, userMessageId };
+
+      const verdict = await classifyInput(this.classifierLlm, message, signal);
+      if (signal.aborted) return;
+      if (!shouldAnswer(verdict)) {
+        // interim: #50 and #51 replace this with the emergency response and refusal templates
+        yield await this.finish(conversationId, NO_ANSWER_TEXT, [], null, []);
+        return;
+      }
 
       const found = await retrieve(this.db, this.embedder, message);
       if (signal.aborted) return;

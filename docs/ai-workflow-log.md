@@ -13,6 +13,19 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-08: Emergency rules widened after review; classifier fails safe (#49)
+
+- **Context:** The first input-classifier build matched only narrow emergency wording. The Opus review found "my chest hurts", "short of breath", "I want to die", "he passed out", plural "seizures" and stroke signs all returned no rule match. Those cases would have depended on the LLM, which goes against rule 5's aim. The security audit also raised a redaction concern. That concern came from diffing against a stale local `main`, and was dismissed after checking `origin/main`.
+- **Decision:**
+  - Emergency patterns were widened, and priapism added. Whitespace and hyphens are collapsed before matching.
+  - Over-blocking is accepted as the safe direction. Known false positives, such as side-effect questions, are left for the #68 evals.
+  - The user chose these defaults:
+    - Off-topic gets `no-answer-v1` until #51.
+    - A classifier failure is `llm_unavailable` and never falls through to answering.
+    - Only `allowed` with confidence of at least 0.7 is answered.
+- **Verified by:** A re-review re-ran every missed phrase through `matchRules`, plus a ReDoS timing check. The coordinator ran `pnpm lint && pnpm typecheck && pnpm test` (api 983, web 211, shared 95) and `pnpm test:int` (171).
+- **Source:** 2d259ad, PR #140
+
 ## 2026-12-08: Slimmer ship-issue pipeline (no issue)
 
 - **Context:** A review of the whole project found that `/ship-issue` used about 8 to 12 agents per ticket, and several steps repeated each other. There were two review passes (an Opus review, then a code, security and test review), a separate test step after test-first building, and one build agent per task, each re-reading the same context. `shipping-and-launch`, a production-launch checklist, ran on every PR. A Haiku agent was expected to fix failed commit checks.

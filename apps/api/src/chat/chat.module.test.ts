@@ -5,7 +5,7 @@ import { DB } from '../database/database.module.js';
 import { VoyageEmbeddingProvider } from '../embedding/voyage-embedding-provider.js';
 import { AnthropicLlmProvider } from '../llm/anthropic-llm-provider.js';
 import { ChatModule } from './chat.module.js';
-import { EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
+import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
 
 const compile = () =>
   Test.createTestingModule({
@@ -57,5 +57,6 @@ describe('ChatModule provider factories', () => {
     const mod = await compile();
     expect(mod.get(LLM_PROVIDER)).toBeInstanceOf(AnthropicLlmProvider);
     expect(mod.get(EMBEDDING_PROVIDER)).toBeInstanceOf(VoyageEmbeddingProvider);
+    expect(mod.get(CLASSIFIER_LLM_PROVIDER)).toBe(mod.get(LLM_PROVIDER));
   });
 });
