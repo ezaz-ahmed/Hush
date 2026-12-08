@@ -1,7 +1,9 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   NotFoundException,
   Post,
   Req,
@@ -9,7 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { z } from 'zod';
-import type { ConsentRecord } from '@hush/shared';
+import type { ConsentRecord, DeletionReceipt } from '@hush/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { JsonThrottlerGuard } from '../common/json-throttler.guard.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
@@ -52,5 +54,19 @@ export class ConsentController {
     // Only a newly created user needs a cookie; an existing one already has it.
     if (userId !== req.userId) reply.setCookie(USER_COOKIE, userId, USER_COOKIE_OPTIONS);
     return record;
+  }
+
+  /** Withdraw consent and delete the user's data. 404 clears a stale cookie when the user row is gone. */
+  @Delete()
+  @HttpCode(202)
+  async withdraw(
+    @UserId() userId: string,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ): Promise<DeletionReceipt> {
+    const result = await this.service.withdraw(userId);
+    if (result === 'no-consent') throw new NotFoundException();
+    reply.clearCookie(USER_COOKIE, { path: '/' });
+    if (result === 'no-user') throw new NotFoundException();
+    return result;
   }
 }

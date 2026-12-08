@@ -1,7 +1,7 @@
-import { PRIVACY_NOTICE_VERSION } from '@hush/shared';
+import { PRIVACY_NOTICE_VERSION, deletionReceiptSchema } from '@hush/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { ConsentService } from './consent.service.js';
-import type { ConsentRepository, ConsentTx } from './consent.repository.js';
+import type { ConsentLatest, ConsentRepository, ConsentTx } from './consent.repository.js';
 
 const grantedAt = new Date('2026-01-02T03:04:05.000Z');
 
@@ -10,6 +10,9 @@ const setup = (existing: string[]) => {
     userExists: vi.fn(async (id: string) => existing.includes(id)),
     createUser: vi.fn(async () => 'fresh-id'),
     insertConsent: vi.fn(async () => ({ noticeVersion: PRIVACY_NOTICE_VERSION, grantedAt })),
+    lockUser: vi.fn(async () => null as { id: string; auditSubjectId: string } | null),
+    latestActive: vi.fn(async () => null as ConsentLatest | null),
+    deleteUserData: vi.fn(async () => ({ requestedAt: '2026-01-02T03:04:05.000Z' })),
   } satisfies ConsentTx;
   const repo = {
     transaction: async <T>(fn: (t: ConsentTx) => Promise<T>) => fn(tx),
@@ -45,5 +48,57 @@ describe('ConsentService.grant', () => {
     const { tx, service } = setup([]);
     await service.grant(undefined, 'chat');
     expect(tx.userExists).not.toHaveBeenCalled();
+  });
+});
+
+describe('ConsentService.withdraw', () => {
+  const active = (noticeVersion: string): ConsentLatest => ({
+    purpose: 'chat',
+    noticeVersion,
+    grantedAt,
+    withdrawnAt: null,
+  });
+  const user = { id: 'u1', auditSubjectId: 'a1' };
+  const writes = (tx: ReturnType<typeof setup>['tx']) =>
+    tx.createUser.mock.calls.length +
+    tx.insertConsent.mock.calls.length +
+    tx.deleteUserData.mock.calls.length;
+
+  it('locks the user, checks active consent, then deletes, in that order', async () => {
+    const { tx, service } = setup([]);
+    tx.lockUser.mockResolvedValue(user);
+    tx.latestActive.mockResolvedValue(active(PRIVACY_NOTICE_VERSION));
+    const out = await service.withdraw('u1');
+    expect(tx.lockUser.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.latestActive.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(tx.latestActive.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.deleteUserData.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(tx.deleteUserData).toHaveBeenCalledWith(user, 'consent-withdrawn');
+    expect(deletionReceiptSchema.parse(out)).toEqual({ requestedAt: '2026-01-02T03:04:05.000Z' });
+  });
+
+  it("returns 'no-user' with zero writes and no consent lookup", async () => {
+    const { tx, service } = setup([]);
+    expect(await service.withdraw('u1')).toBe('no-user');
+    expect(tx.latestActive).not.toHaveBeenCalled();
+    expect(writes(tx)).toBe(0);
+  });
+
+  it("returns 'no-consent' with zero writes when there is no active consent", async () => {
+    const { tx, service } = setup([]);
+    tx.lockUser.mockResolvedValue(user);
+    expect(await service.withdraw('u1')).toBe('no-consent');
+    expect(writes(tx)).toBe(0);
+  });
+
+  it('still deletes when the active consent is for an older notice version', async () => {
+    const { tx, service } = setup([]);
+    tx.lockUser.mockResolvedValue(user);
+    tx.latestActive.mockResolvedValue(active('v0-old'));
+    const out = await service.withdraw('u1');
+    expect(tx.deleteUserData).toHaveBeenCalledTimes(1);
+    expect(deletionReceiptSchema.safeParse(out).success).toBe(true);
   });
 });
