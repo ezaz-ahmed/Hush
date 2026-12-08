@@ -5,6 +5,7 @@ import { EmbeddingError, type EmbeddingProvider } from '../embedding/embedding-p
 import { classifyInput, shouldAnswer } from '../guardrails/classify.js';
 import { LlmError, type LlmProvider } from '../llm/llm-provider.js';
 import { buildAnswerPrompt, type AnswerSource } from '../prompts/answer-prompt.js';
+import { EMERGENCY_TEXT, EMERGENCY_VERSION } from '../prompts/emergency.js';
 import { NO_ANSWER_TEXT, NO_ANSWER_VERSION } from '../prompts/no-answer.js';
 import { redact } from '../redaction/redact.js';
 import { retrieve, type RetrievedChunk } from '../retrieval/retrieve.js';
@@ -40,9 +41,9 @@ export class ChatService {
   }
 
   /**
-   * Pipeline: store user message, meta, classify (not `allowed` with enough confidence: fixed
-   * no-answer, no retrieval, no answer LLM), retrieve, (no chunks: fixed no-answer, no LLM), prompt,
-   * stream, check citations, store assistant message, done. Redacts the raw message first: this is
+   * Pipeline: store user message, meta, classify (emergency at any confidence: fixed emergency
+   * text; other non-`allowed` or low confidence: fixed no-answer; neither retrieves or calls the
+   * answer LLM), retrieve, (no chunks: fixed no-answer, no LLM), prompt, stream, check citations, store assistant message, done. Redacts the raw message first: this is
    * the single choke point (rule 1), so storage, embedding and the prompt only see the redacted
    * text, and the placeholder mapping is discarded. On abort it returns silently. Failures after
    * `meta` become an `error` event carrying a code only; logs carry the conversation id and error
@@ -60,16 +61,42 @@ export class ChatService {
 
       const verdict = await classifyInput(this.classifierLlm, message, signal);
       if (signal.aborted) return;
+      if (verdict.category === 'emergency') {
+        // any confidence: a missed emergency costs more than a false one; fixed text, no LLM (rule 5)
+        yield await this.finish(
+          conversationId,
+          EMERGENCY_TEXT,
+          [],
+          EMERGENCY_VERSION,
+          'emergency',
+          [],
+        );
+        return;
+      }
       if (!shouldAnswer(verdict)) {
-        // interim: #50 and #51 replace this with the emergency response and refusal templates
-        yield await this.finish(conversationId, NO_ANSWER_TEXT, [], null, []);
+        // interim: #51 replaces this with the refusal templates
+        yield await this.finish(
+          conversationId,
+          NO_ANSWER_TEXT,
+          [],
+          NO_ANSWER_VERSION,
+          'no_answer',
+          [],
+        );
         return;
       }
 
       const found = await retrieve(this.db, this.embedder, message);
       if (signal.aborted) return;
       if (found.length === 0) {
-        yield await this.finish(conversationId, NO_ANSWER_TEXT, [], null, []);
+        yield await this.finish(
+          conversationId,
+          NO_ANSWER_TEXT,
+          [],
+          NO_ANSWER_VERSION,
+          'no_answer',
+          [],
+        );
         return;
       }
 
@@ -94,6 +121,7 @@ export class ChatService {
           reply,
           check.citations,
           prompt.promptVersion,
+          'answer',
           found,
         );
         return;
@@ -105,7 +133,14 @@ export class ChatService {
           .map((id) => (id.length <= 4 ? id : 'S?'))
           .join(',')}`,
       );
-      yield await this.finish(conversationId, NO_ANSWER_TEXT, [], null, []);
+      yield await this.finish(
+        conversationId,
+        NO_ANSWER_TEXT,
+        [],
+        NO_ANSWER_VERSION,
+        'no_answer',
+        [],
+      );
     } catch (err) {
       if (signal.aborted) return; // check before mapping: abort surfaces as LlmError
       this.logger.error(
@@ -119,26 +154,26 @@ export class ChatService {
     }
   }
 
-  /** Persists the assistant message (null version = the no-answer) and builds the `done` event. */
+  /** Persists the assistant message and builds the `done` event. */
   private async finish(
     conversationId: string,
     content: string,
     used: AnswerSource[], // as cited; stored without the S# id, which only means something in one prompt
-    promptVersion: string | null,
+    promptVersion: string,
+    kind: 'answer' | 'no_answer' | 'emergency',
     found: RetrievedChunk[],
   ): Promise<ChatEvent> {
-    const answered = promptVersion !== null;
     const messageId = await this.messages.insertAssistantMessage({
       conversationId,
       content,
       citations: used.map(({ chunkId, documentId, source }) => ({ chunkId, documentId, source })),
-      promptVersion: promptVersion ?? NO_ANSWER_VERSION,
+      promptVersion,
     });
     const byChunk = new Map(found.map((c) => [c.chunkId, c]));
     return {
       type: 'done',
       messageId,
-      kind: answered ? 'answer' : 'no_answer',
+      kind,
       content,
       citations: used.map((u) => {
         const c = byChunk.get(u.chunkId);

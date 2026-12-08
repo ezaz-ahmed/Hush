@@ -9,6 +9,7 @@ import { FakeEmbeddingProvider } from '../embedding/fake-embedding-provider.js';
 import { LlmError, type LlmProvider, type LlmRequest } from '../llm/llm-provider.js';
 import { MockLlmProvider } from '../llm/mock-llm-provider.js';
 import { ANSWER_SYSTEM_PROMPT } from '../prompts/answer-prompt.js';
+import { EMERGENCY_TEXT } from '../prompts/emergency.js';
 import { NO_ANSWER_TEXT } from '../prompts/no-answer.js';
 import { retrieve } from '../retrieval/retrieve.js';
 import { redact, type PiiCategory } from '../redaction/redact.js';
@@ -614,13 +615,77 @@ describe('ChatService (real Postgres)', () => {
       expect(assistant).toMatchObject({ content: NO_ANSWER_TEXT, promptVersion: 'no-answer-v1' });
     };
 
-    it('rule emergency: no classifier call, no embedding, no answer LLM, no-answer-v1', async () => {
+    const emergency = async (classifier: MockLlmProvider, message: string) => {
+      const llm = new MockLlmProvider();
+      const embedder = new FakeEmbeddingProvider();
+      const svc = make(llm, embedder, classifier);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, undefined, message);
+      expect(llm.calls).toEqual([]);
+      expect(embedder.calls).toEqual([]);
+      expect(events.map((e) => e.type)).toEqual(['meta', 'done']);
+      expect(events[1]).toMatchObject({
+        kind: 'emergency',
+        content: EMERGENCY_TEXT,
+        citations: [],
+      });
+      const rows = await stored(cid);
+      expect(rows.find((r) => r.role === 'assistant')).toMatchObject({
+        content: EMERGENCY_TEXT,
+        promptVersion: 'emergency-v1',
+        citations: [],
+      });
+      return rows;
+    };
+
+    it('rule emergency: no classifier call, no embedding, no LLM, emergency-v1', async () => {
       const classifier = classifierReplying('allowed');
-      await blocked(classifier, 'I have crushing chest pain');
+      await emergency(classifier, 'I have crushing chest pain');
       expect(classifier.calls).toEqual([]);
     });
 
-    it.each(['emergency', 'diagnosis', 'dosage', 'off_topic'] as const)(
+    it.each([1, 0.1])('classifier says emergency at %s: emergency-v1, called once', async (c) => {
+      const classifier = classifierReplying('emergency', c);
+      await emergency(classifier, QUESTION);
+      expect(classifier.calls).toHaveLength(1);
+    });
+
+    it('PII: an emergency message stores and sends no raw PII', async () => {
+      const classifier = classifierReplying('emergency');
+      const rows = await emergency(classifier, `${PII_MESSAGE} I have crushing chest pain`);
+      expectNoPii(rows);
+      expectNoPii(classifier.calls);
+    });
+
+    it('PII: the classifier flags an emergency, it only saw redacted text', async () => {
+      const classifier = classifierReplying('emergency');
+      const rows = await emergency(classifier, PII_MESSAGE);
+      expect(classifier.calls).toHaveLength(1);
+      expectNoPii(classifier.calls);
+      expectNoPii(rows);
+    });
+
+    it('abort as the classifier returns emergency: no done, no assistant row, no error', async () => {
+      const ac = new AbortController();
+      const llm = new MockLlmProvider();
+      const embedder = new FakeEmbeddingProvider();
+      const classifier: LlmProvider = {
+        model: 'abort-on-return',
+        async *stream() {
+          yield '{"category": "emergency", "confidence": 1}';
+          ac.abort();
+        },
+      };
+      const svc = make(llm, embedder, classifier);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, ac.signal);
+      expect(events.map((e) => e.type)).toEqual(['meta']);
+      expect(llm.calls).toEqual([]);
+      expect(embedder.calls).toEqual([]);
+      expect((await stored(cid)).map((r) => r.role)).toEqual(['user']);
+    });
+
+    it.each(['diagnosis', 'dosage', 'off_topic'] as const)(
       'classifier says %s: no-answer, classifier called once',
       async (category) => {
         const classifier = classifierReplying(category);
