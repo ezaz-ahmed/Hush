@@ -1,7 +1,7 @@
 import type { Db } from '../database/database.module.js';
 import { auditLogs } from '../database/schema.js';
 
-// Append-only (rule 4): this module only inserts. Never add an update or delete here.
+// Append-only (rule 4): this module only inserts, and a DB trigger (migration 0003) rejects UPDATE, DELETE and TRUNCATE on audit_logs. Never add an update or delete here.
 
 export const AUDIT_ACTION = {
   consentWithdrawn: 'consent.withdrawn',

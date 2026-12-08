@@ -29,6 +29,13 @@ Format:
 - **Verified by:** the root format, lint, typecheck, test and build run before the commit. The new pipeline has not yet been run on a ticket.
 - **Source:** commit `7ab0925` on branch `43-append-only-audit-log`
 
+## 2026-12-08: Audit trigger now, conversation-access and admin entries deferred (#43)
+
+- **Context:** #43 asks for an append-only audit log that records conversation access and admin actions. The only code that touches a conversation today is `ChatService.resolveConversation`, which returns no content, and there is no admin or admin auth yet.
+- **Decision:** This ticket adds only the database guarantee: a statement-level trigger (migration 0003) that rejects UPDATE, DELETE and TRUNCATE on `audit_logs`. No new audit actions. Conversation-access entries come with #44 and #47, admin actions with #44. The trigger does not defend against the table owner (no REVOKE). If #46 retention ever needs to purge audit rows, it needs its own migration.
+- **Verified by:** `apps/api/src/audit/audit.int.test.ts`, seen failing before the migration (the three statements succeeded) and passing after; `pnpm test:int`.
+- **Source:** branch `43-append-only-audit-log` (PR pending)
+
 ## 2026-12-08: Synchronous deletion on consent withdrawal, minimal audit writer first (#42)
 
 - **Context:** #42 makes consent withdrawal delete the user's data. We needed to choose between a queued deletion job and deleting inside the request, and where the first audit entries come from.
