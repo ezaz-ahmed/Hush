@@ -13,6 +13,13 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-08: Synchronous deletion on consent withdrawal, minimal audit writer first (#42)
+
+- **Context:** #42 makes consent withdrawal delete the user's data. We needed to choose between a queued deletion job and deleting inside the request, and where the first audit entries come from.
+- **Decision:** The user decided on synchronous deletion inside the withdrawal transaction, not a queued job: there is no scheduler until #46, it is all-or-nothing, and the `deletion_requests` row allows an async job later. A minimal insert-only audit writer lands here before #43, with two entries: `consent.withdrawn` and `user_data.deleted`. Correction found during build: `requested_at` is truncated to milliseconds so the receipt equals the stored row.
+- **Verified by:** consent withdrawal unit and integration tests, plus the root format, lint, typecheck and test run.
+- **Source:** branch `42-consent-withdrawal-triggers-data-deletion` (PR pending)
+
 ## 2026-12-07: Identity cookie and consent enforcement decisions (#41)
 
 - **Context:** #41 adds consent records with notice versioning and API enforcement, replacing the test-only `x-test-user` header with a real identity.
