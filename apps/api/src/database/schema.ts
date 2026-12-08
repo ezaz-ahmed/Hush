@@ -113,7 +113,7 @@ export const consents = pgTable(
   (t) => [index('consents_user_id_idx').on(t.userId)],
 );
 
-// Append-only (rule 4). No FKs and no free-form column, so nothing cascades into it and no PII fits.
+// Append-only (rule 4), enforced by a DB trigger (migration 0003) that rejects UPDATE, DELETE and TRUNCATE. No FKs and no free-form column, so nothing cascades into it and no PII fits.
 export const auditLogs = pgTable('audit_logs', {
   id: uuid('id')
     .primaryKey()
