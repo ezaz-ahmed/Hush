@@ -42,7 +42,7 @@ export class ChatService {
   }
 
   /**
-   * Pipeline: store user message, meta, classify (emergency at any confidence: fixed emergency
+   * Pipeline: store user message (idempotent on clientMessageId, so a retry reuses the row), meta, classify (emergency at any confidence: fixed emergency
    * text; diagnosis or dosage at any confidence: fixed refusal; other non-`allowed` or low
    * confidence: fixed no-answer; none retrieves or calls the answer LLM), retrieve, (no chunks: fixed no-answer, no LLM), prompt, stream, check citations, store assistant message, done. Redacts the raw message first: this is
    * the single choke point (rule 1), so storage, embedding and the prompt only see the redacted
@@ -52,12 +52,17 @@ export class ChatService {
    */
   async *handle(
     conversationId: string,
+    clientMessageId: string,
     rawMessage: string,
     signal: AbortSignal,
   ): AsyncGenerator<ChatEvent> {
     const { text: message } = redact(rawMessage); // rule 1
     try {
-      const userMessageId = await this.messages.insertUserMessage(conversationId, message);
+      const userMessageId = await this.messages.insertUserMessage(
+        conversationId,
+        clientMessageId,
+        message,
+      );
       yield { type: 'meta', conversationId, userMessageId };
 
       const verdict = await classifyInput(this.classifierLlm, message, signal);

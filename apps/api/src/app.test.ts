@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Body, Controller, Post } from '@nestjs/common';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { ConfigService } from '@nestjs/config';
@@ -73,7 +74,10 @@ describe('app', () => {
       .inject({
         method: 'POST',
         url: '/chat',
-        payload: chatRequestSchema.parse({ message: 'How long does shipping take?' }),
+        payload: chatRequestSchema.parse({
+          clientMessageId: randomUUID(),
+          message: 'How long does shipping take?',
+        }),
       });
     expect(res.statusCode).toBe(401);
   });

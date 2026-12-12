@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { eq, inArray, or, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { MessageRepository } from '../chat/message.repository.js';
@@ -44,7 +45,7 @@ describe('deleteUserData (real Postgres)', () => {
     const conversationIds: string[] = [];
     for (let i = 0; i < 2; i++) {
       const cid = await repo.createConversation(user.id);
-      await repo.insertUserMessage(cid, `${text}-${i}`);
+      await repo.insertUserMessage(cid, randomUUID(), `${text}-${i}`);
       conversationIds.push(cid);
     }
     return {

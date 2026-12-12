@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -36,7 +37,7 @@ describe('POST /chat through AppModule', () => {
         'content-type': 'application/json',
         ...(withCookie ? { cookie: withCookie } : {}),
       },
-      payload: JSON.stringify({ message }),
+      payload: JSON.stringify({ clientMessageId: randomUUID(), message }),
     });
   const grant = () =>
     testDb.db

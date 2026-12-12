@@ -7,6 +7,7 @@ import { ChatController } from './chat.controller.js';
 import type { ChatService } from './chat.service.js';
 
 const SECRET = 'marker-7f3a';
+const CMID = '4d5e6f70-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
 
 class FakeRaw extends EventEmitter {
   destroyed = false;
@@ -35,7 +36,7 @@ const run = async (raw: FakeRaw, handle: ChatService['handle']) => {
     raw,
     getHeaders: () => ({ 'x-test': '1' }),
   } as unknown as FastifyReply;
-  await new ChatController(service).post({ message: 'hi' }, 'user-1', reply);
+  await new ChatController(service).post({ clientMessageId: CMID, message: 'hi' }, 'user-1', reply);
 };
 
 describe('ChatController', () => {
@@ -46,7 +47,7 @@ describe('ChatController', () => {
     raw.destroyed = true;
     let abortedAtStart: boolean | undefined;
     // eslint-disable-next-line require-yield -- records the signal only
-    await run(raw, async function* (_c, _m, signal) {
+    await run(raw, async function* (_c, _id, _m, signal) {
       abortedAtStart = signal.aborted;
     });
     expect(abortedAtStart).toBe(true);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { unsign } from '@fastify/cookie';
 import { Logger } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -87,7 +88,7 @@ describe('DELETE /consent (real Postgres, real Fastify, real signed cookies)', (
     const conversationIds: string[] = [];
     for (let i = 0; i < 2; i++) {
       const cid = await repo.createConversation(user.id);
-      await repo.insertUserMessage(cid, `${text}-${i}`);
+      await repo.insertUserMessage(cid, randomUUID(), `${text}-${i}`);
       conversationIds.push(cid);
     }
     return {
@@ -323,7 +324,11 @@ describe('DELETE /consent (real Postgres, real Fastify, real signed cookies)', (
       expect(clearsCookie(again)).toBe(true); // Decision 4: the user is gone, the cookie is dead
       expect(await globalCounts()).toEqual(before);
 
-      const chat = await post('/chat', { message: 'hello there' }, a.cookie);
+      const chat = await post(
+        '/chat',
+        { clientMessageId: randomUUID(), message: 'hello there' },
+        a.cookie,
+      );
       expect(chat.statusCode).toBe(403);
       expect(embedder.calls).toHaveLength(0);
       expect(llm.calls).toHaveLength(0);

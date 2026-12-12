@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { ConfigModule } from '@nestjs/config';
 import { Logger } from '@nestjs/common';
@@ -154,7 +155,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
   });
 
   it('streams SSE (headers, meta/token/done) and persists both messages', async () => {
-    const res = await post({ message: QUESTION });
+    const res = await post({ clientMessageId: randomUUID(), message: QUESTION });
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('text/event-stream');
     expect(res.headers['cache-control']).toBe('no-cache, no-transform');
@@ -184,7 +185,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     await app.close();
     const mock = new MockLlmProvider(['Open 9 to 5 ', '[S1].']);
     await build(mock);
-    const res = await post({ message: PII_MESSAGE });
+    const res = await post({ clientMessageId: randomUUID(), message: PII_MESSAGE });
     expect(res.statusCode).toBe(200);
     const events = parseSse(res.body);
     expect(events.at(-1)).toMatchObject({ type: 'done', kind: 'answer' });
@@ -216,7 +217,9 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     const run = async (replyParts: string[]) => {
       await app.close();
       await build(new MockLlmProvider(replyParts));
-      const events = parseSse((await post({ message: QUESTION })).body);
+      const events = parseSse(
+        (await post({ clientMessageId: randomUUID(), message: QUESTION })).body,
+      );
       const done = events.at(-1);
       if (done?.type !== 'done') throw new Error('no done');
       const cid = events[0]?.type === 'meta' ? events[0].conversationId : '';
@@ -232,9 +235,15 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
   });
 
   it('continues a conversation: same conversation row, two more messages', async () => {
-    const first = parseSse((await post({ message: QUESTION })).body)[0];
+    const first = parseSse(
+      (await post({ clientMessageId: randomUUID(), message: QUESTION })).body,
+    )[0];
     const cid = first?.type === 'meta' ? first.conversationId : '';
-    const second = await post({ conversationId: cid, message: QUESTION });
+    const second = await post({
+      conversationId: cid,
+      clientMessageId: randomUUID(),
+      message: QUESTION,
+    });
     expect(second.statusCode).toBe(200);
     expect(await rows(cid)).toHaveLength(4);
     expect((await rows(cid)).map((r) => r.role)).toEqual([
@@ -251,9 +260,14 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
       .insert(conversations)
       .values({ userId: otherUserId })
       .returning();
-    const notOwned = await post({ conversationId: conv?.id, message: QUESTION });
+    const notOwned = await post({
+      conversationId: conv?.id,
+      clientMessageId: randomUUID(),
+      message: QUESTION,
+    });
     const unknown = await post({
       conversationId: '00000000-0000-4000-8000-000000000000',
+      clientMessageId: randomUUID(),
       message: QUESTION,
     });
     expect(notOwned.statusCode).toBe(404);
@@ -263,8 +277,16 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     expect(await testDb.db.select().from(conversations)).toHaveLength(1);
   });
 
+  it('is 400 without a uuid clientMessageId, writing nothing (#121)', async () => {
+    for (const body of [{ message: QUESTION }, { clientMessageId: 'nope', message: QUESTION }]) {
+      expect((await post(body)).statusCode).toBe(400);
+    }
+    expect(await testDb.db.select().from(messages)).toHaveLength(0);
+    expect(await testDb.db.select().from(conversations)).toHaveLength(0);
+  });
+
   it('is 400 validationError for an invalid body, without echoing input, writing nothing', async () => {
-    const res = await post({ message: '   ', extra: 'marker-7f3a' });
+    const res = await post({ clientMessageId: randomUUID(), message: '   ', extra: 'marker-7f3a' });
     expect(res.statusCode).toBe(400);
     expect(validationErrorSchema.safeParse(res.json()).success).toBe(true);
     expect(res.body).not.toContain('marker-7f3a');
@@ -273,7 +295,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
   });
 
   it('is 401 without a user', async () => {
-    const res = await post({ message: QUESTION }, '');
+    const res = await post({ clientMessageId: randomUUID(), message: QUESTION }, '');
     expect(res.statusCode).toBe(401);
     expect(await testDb.db.select().from(messages)).toHaveLength(0);
   });
@@ -283,7 +305,9 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     const mock = new MockLlmProvider();
     await build(mock);
     await testDb.db.delete(chunks);
-    const events = parseSse((await post({ message: QUESTION })).body);
+    const events = parseSse(
+      (await post({ clientMessageId: randomUUID(), message: QUESTION })).body,
+    );
     expect(events.map((e) => e.type)).toEqual(['meta', 'done']);
     expect(events[1]).toMatchObject({ kind: 'no_answer', content: NO_ANSWER_TEXT });
     expect(mock.calls).toEqual([]);
@@ -292,7 +316,9 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
   it('ungrounded reply: done carries the no-answer', async () => {
     await app.close();
     await build(new MockLlmProvider(['No marker here.']));
-    const events = parseSse((await post({ message: QUESTION })).body);
+    const events = parseSse(
+      (await post({ clientMessageId: randomUUID(), message: QUESTION })).body,
+    );
     expect(events.at(-1)).toMatchObject({
       type: 'done',
       kind: 'no_answer',
@@ -303,7 +329,9 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
   it('unknown marker [S9]: done is the no-answer and the stored row is the no-answer', async () => {
     await app.close();
     await build(new MockLlmProvider(['Made up [S9].']));
-    const events = parseSse((await post({ message: QUESTION })).body);
+    const events = parseSse(
+      (await post({ clientMessageId: randomUUID(), message: QUESTION })).body,
+    );
     expect(events.at(-1)).toMatchObject({
       type: 'done',
       kind: 'no_answer',
@@ -322,7 +350,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
   it('LLM error: error event with a code only, no assistant message', async () => {
     await app.close();
     await build(new MockLlmProvider(() => new LlmError('marker-7f3a boom')));
-    const res = await post({ message: QUESTION });
+    const res = await post({ clientMessageId: randomUUID(), message: QUESTION });
     const events = parseSse(res.body);
     expect(events.map((e) => e.type)).toEqual(['meta', 'error']);
     expect(events[1]).toEqual({ type: 'error', code: 'llm_unavailable' });
@@ -369,7 +397,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     const pending = fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ message: QUESTION }),
+      body: JSON.stringify({ clientMessageId: randomUUID(), message: QUESTION }),
       signal: ac.signal,
     }).catch(() => undefined);
     await streaming;
@@ -384,7 +412,7 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
     const next = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ message: QUESTION }),
+      body: JSON.stringify({ clientMessageId: randomUUID(), message: QUESTION }),
     });
     expect(next.status).toBe(200);
     const events = parseSse(await next.text());
@@ -408,13 +436,13 @@ describe('POST /chat (real Postgres, real Fastify)', () => {
       vi.spyOn(console, 'error'),
       vi.spyOn(console, 'warn'),
     ];
-    await post({ message: QUESTION });
-    await post({ message: PII_MESSAGE });
-    await post({ message: QUESTION + ' ', bad: 'marker-7f3a' });
+    await post({ clientMessageId: randomUUID(), message: QUESTION });
+    await post({ clientMessageId: randomUUID(), message: PII_MESSAGE });
+    await post({ clientMessageId: randomUUID(), message: QUESTION + ' ', bad: 'marker-7f3a' });
     await app.close();
     await build(new MockLlmProvider(() => new TypeError('marker-7f3a leaked')));
-    await post({ message: QUESTION });
-    await post({ message: PII_MESSAGE });
+    await post({ clientMessageId: randomUUID(), message: QUESTION });
+    await post({ clientMessageId: randomUUID(), message: PII_MESSAGE });
     expect(errorSpy).toHaveBeenCalled();
     const logged = JSON.stringify(spies.flatMap((s) => s.mock.calls));
     expect(logged).not.toContain('marker-7f3a');

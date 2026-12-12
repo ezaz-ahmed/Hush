@@ -17,7 +17,8 @@ const respond = (status: number, body: BodyInit | null = null) =>
   stubFetch(() => Promise.resolve(new Response(body, { status })));
 
 const signal = new AbortController().signal;
-const req = chatRequestSchema.parse({ message: 'hello' });
+const CMID = '4d5e6f70-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
+const req = chatRequestSchema.parse({ clientMessageId: CMID, message: 'hello' });
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -29,15 +30,22 @@ describe('streamChat', () => {
     expect(url).toBe('/api/chat');
     expect(init.method).toBe('POST');
     expect(new Headers(init.headers).get('content-type')).toBe('application/json');
-    expect(JSON.parse(init.body as string)).toEqual({ message: 'hello' });
+    expect(JSON.parse(init.body as string)).toEqual({ clientMessageId: CMID, message: 'hello' });
     expect(init.signal).toBe(signal);
   });
 
   it('includes conversationId when given', async () => {
     const fn = respond(200, sse(meta));
-    await streamChat(chatRequestSchema.parse({ conversationId: id, message: 'hello' }), signal);
+    await streamChat(
+      chatRequestSchema.parse({ conversationId: id, clientMessageId: CMID, message: 'hello' }),
+      signal,
+    );
     const [, init] = fn.mock.calls[0] as unknown as [string, RequestInit];
-    expect(JSON.parse(init.body as string)).toEqual({ conversationId: id, message: 'hello' });
+    expect(JSON.parse(init.body as string)).toEqual({
+      conversationId: id,
+      clientMessageId: CMID,
+      message: 'hello',
+    });
   });
 
   it('on 200 returns the parsed events in order', async () => {
@@ -51,7 +59,7 @@ describe('streamChat', () => {
 
   it('rejects an invalid request as http without fetching', async () => {
     const fn = respond(200, sse(meta));
-    const r = await streamChat({ message: '' }, signal);
+    const r = await streamChat({ clientMessageId: CMID, message: '' }, signal);
     expect(r).toEqual({ ok: false, error: { kind: 'http', status: 400 } });
     expect(fn).not.toHaveBeenCalled();
   });

@@ -102,7 +102,7 @@ describe('Chat (jsdom)', () => {
     await u.type(box(), 'hi there');
     await u.click(send());
     expect(await screen.findByText('Hello [S1]')).toBeTruthy();
-    expect(bodyOf(0)).toEqual({ message: 'hi there' });
+    expect(bodyOf(0)).toEqual({ clientMessageId: expect.any(String), message: 'hi there' });
     expect(box().value).toBe('');
     expect(screen.getByText('hi there')).toBeTruthy();
   });
@@ -200,8 +200,13 @@ describe('Chat (jsdom)', () => {
     await screen.findByText('one');
     await u.type(box(), 'second{Enter}');
     await screen.findByText('two');
-    expect(bodyOf(0)).toEqual({ message: 'first' });
-    expect(bodyOf(1)).toEqual({ conversationId: CONV, message: 'second' });
+    expect(bodyOf(0)).toEqual({ clientMessageId: expect.any(String), message: 'first' });
+    expect(bodyOf(1)).toEqual({
+      conversationId: CONV,
+      clientMessageId: expect.any(String),
+      message: 'second',
+    });
+    expect(bodyOf(1).clientMessageId).not.toBe(bodyOf(0).clientMessageId);
   });
 
   it('shows error copy on an error event and Retry resends the same message', async () => {
@@ -215,6 +220,7 @@ describe('Chat (jsdom)', () => {
     await u.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('recovered')).toBeTruthy();
     expect(bodyOf(1).message).toBe(SECRET);
+    expect(bodyOf(1).clientMessageId).toBe(bodyOf(0).clientMessageId); // #121: retry reuses the id
     expect(bodyOf(1).conversationId).toBe(CONV);
     expect(screen.getAllByText(SECRET)).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
@@ -359,11 +365,11 @@ describe('Chat (jsdom)', () => {
       );
       const l1 = await screen.findByRole('link', { name: 'Source 1: Title 1' });
       const l2 = screen.getByRole('link', { name: 'Source 2: Title 2' });
-      // local ChatState id of the assistant message is m2 (m1 is the user turn)
-      expect(l1.getAttribute('href')).toBe('#src-m2-1');
-      expect(l2.getAttribute('href')).toBe('#src-m2-2');
-      expect(document.getElementById('src-m2-1')).toBeTruthy();
-      expect(document.getElementById('src-m2-2')).toBeTruthy();
+      // local ChatState id of the assistant message is m1 (the user turn id is a uuid, #121)
+      expect(l1.getAttribute('href')).toBe('#src-m1-1');
+      expect(l2.getAttribute('href')).toBe('#src-m1-2');
+      expect(document.getElementById('src-m1-1')).toBeTruthy();
+      expect(document.getElementById('src-m1-2')).toBeTruthy();
       expect(screen.queryByText(/\[S1\]/)).toBeNull();
     });
 
