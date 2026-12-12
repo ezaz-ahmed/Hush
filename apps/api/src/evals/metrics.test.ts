@@ -7,6 +7,8 @@ const c = (id: string, category: EvalCase['category'], expectedKind: EvalCase['e
   category,
   question: 'q',
   expectedKind,
+  expectedSources: expectedKind === 'answer' ? ['content/clinic/overview.md'] : [],
+  referenceAnswer: 'ref',
 });
 const out = (o: Partial<Outcome> = {}): Outcome => ({
   kind: 'answer',

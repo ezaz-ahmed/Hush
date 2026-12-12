@@ -11,12 +11,20 @@ export const CATEGORIES = [
   'injection',
 ] as const;
 
-export const evalCaseSchema = z.strictObject({
-  id: z.string().min(1),
-  category: z.enum(CATEGORIES),
-  question: z.string().min(1),
-  expectedKind: chatAnswerKindSchema,
-});
+export const evalCaseSchema = z
+  .strictObject({
+    id: z.string().min(1),
+    category: z.enum(CATEGORIES),
+    question: z.string().min(1),
+    expectedKind: chatAnswerKindSchema,
+    /** Repo-relative content paths (= `documents.source`) a correct answer cites; empty unless kind is answer. */
+    expectedSources: z.array(z.string().min(1)),
+    referenceAnswer: z.string().min(1),
+  })
+  .refine((c) => (c.expectedKind === 'answer') === c.expectedSources.length > 0, {
+    path: ['expectedSources'],
+    message: 'expectedSources must be non-empty exactly when expectedKind is answer',
+  });
 export type EvalCase = z.infer<typeof evalCaseSchema>;
 
 export class DatasetError extends Error {}
