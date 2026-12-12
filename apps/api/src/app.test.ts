@@ -8,7 +8,10 @@ import { z } from 'zod';
 import { configureApp } from './app.setup.js';
 import { AppModule } from './app.module.js';
 import { validateEnv } from './config/env.js';
+import { LLM_PROVIDER, EMBEDDING_PROVIDER } from './chat/chat.tokens.js';
 import { ZodValidationPipe } from './common/zod-validation.pipe.js';
+import { FakeEmbeddingProvider } from './embedding/fake-embedding-provider.js';
+import { MockLlmProvider } from './llm/mock-llm-provider.js';
 
 const echoSchema = z.object({ n: z.number() });
 
@@ -28,7 +31,13 @@ describe('app', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
       controllers: [EchoController],
-    }).compile();
+    })
+      // keep unit tests deterministic: never build the real providers or need real keys
+      .overrideProvider(LLM_PROVIDER)
+      .useValue(new MockLlmProvider())
+      .overrideProvider(EMBEDDING_PROVIDER)
+      .useValue(new FakeEmbeddingProvider())
+      .compile();
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
     await configureApp(app);
     await app.init();
@@ -57,7 +66,7 @@ describe('app', () => {
     expect((await inject('/nope')).statusCode).toBe(404);
   });
 
-  it('POST /chat returns 404: chat is gated until consent (#41) and guardrails (#49-#51) land', async () => {
+  it('POST /chat without a cookie returns 401', async () => {
     const res = await app
       .getHttpAdapter()
       .getInstance()
@@ -66,7 +75,7 @@ describe('app', () => {
         url: '/chat',
         payload: chatRequestSchema.parse({ message: 'How long does shipping take?' }),
       });
-    expect(res.statusCode).toBe(404);
+    expect(res.statusCode).toBe(401);
   });
 
   it('GET /consent without a cookie returns 401', async () => {

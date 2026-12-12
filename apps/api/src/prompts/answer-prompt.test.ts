@@ -13,6 +13,8 @@ const PROMPT_SHA256: Record<string, string> = {
   'answer-v1.md': '534ad993e354b16083bf7b3801a51577857ee69c4bfddb312cb4c9a3d41a671a',
   'no-answer-v1.md': 'a0c260e3cb83ac0643778fc3143998f7f14cdb046227f8e16b1a481b47158566',
   'emergency-v1.md': '2734189ae25e9dcaa6b0c97f0a6a2799fcddd7bf2b891e8e63d12554b550003a',
+  'refusal-diagnosis-v1.md': '22114b643fdf089bfddcef4736ea17e9825088beabfd4b95a8d8db64b7ab4048',
+  'refusal-dosage-v1.md': '5f64761b524cb672899776bd2cd532c2f70d925f56cce76956134722dc575899',
   'classify-v1.md': 'ca99c8b66b0fabe74fa454581aa92cb198144823518ab5dbe5909b14914506db',
 };
 

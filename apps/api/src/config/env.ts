@@ -8,9 +8,9 @@ export const envSchema = z.object({
   DATABASE_URL: postgresUrl,
   // Optional: read only by drizzle-kit (drizzle.config.ts), never by the API.
   DATABASE_URL_UNPOOLED: postgresUrl.optional(),
-  // Optional: only ingest (#22) and, later, query embedding need it; health, dev and tests run without it.
+  // Optional in the schema (ingest and tests run without it) but the API will not start without it: chat is mounted and its provider factory throws.
   VOYAGE_API_KEY: z.string().min(1).optional(),
-  // Optional: only chat needs it; health, dev and tests run without it.
+  // Optional in the schema, but the API will not start without it: chat is mounted and its provider factory throws.
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
   ANTHROPIC_MODEL: z.string().min(1).default('claude-haiku-5-5'),
   // Requests per minute on POST /chat, per user id and per client IP.

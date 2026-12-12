@@ -13,6 +13,16 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-12: Refusal templates; chat mounted, keys required at boot (#51)
+
+- **Context:** #49 sent diagnosis and dosage to the generic no-answer "until #51". With all guardrails done, chat could go live.
+- **Decision:**
+  - Diagnosis and dosage get frozen `refusal-*-v1` templates (wording approved by the user), at any confidence like emergency. `off_topic` keeps no-answer.
+  - `ChatModule` is mounted, so the API fails at boot without `ANTHROPIC_API_KEY` or `VOYAGE_API_KEY` (existing factory behaviour, not made zod-required so ingest and tests are unchanged).
+  - Unit tests override the providers so they never need keys. `app.int.test.ts` proves identity, consent, guardrails and the chat throttler (chat limits win) through `AppModule`.
+- **Verified by:** `pnpm lint && pnpm typecheck && pnpm test && pnpm test:int`.
+- **Source:** PR for #51
+
 ## 2026-12-08: Bangladesh numbers replace the issue's Singapore numbers (#50)
 
 - **Context:** Issue #50 asked for 995 and SOS 1767, which are Singapore numbers. The clinic is in Bangladesh: the content says 999, and `EMERGENCY_NUMBER` is already `'999'`. The spec agent correctly refused to guess a crisis-line number. Later, the build agent reported `CRISIS_LINE` as `as const` when the edit had silently missed; the coordinator caught it by reading the file.

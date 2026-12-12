@@ -11,6 +11,7 @@ import { MockLlmProvider } from '../llm/mock-llm-provider.js';
 import { ANSWER_SYSTEM_PROMPT } from '../prompts/answer-prompt.js';
 import { EMERGENCY_TEXT } from '../prompts/emergency.js';
 import { NO_ANSWER_TEXT } from '../prompts/no-answer.js';
+import { REFUSALS } from '../prompts/refusal.js';
 import { retrieve } from '../retrieval/retrieve.js';
 import { redact, type PiiCategory } from '../redaction/redact.js';
 import { ANSWER_MAX_TOKENS, ChatService } from './chat.service.js';
@@ -615,6 +616,30 @@ describe('ChatService (real Postgres)', () => {
       expect(assistant).toMatchObject({ content: NO_ANSWER_TEXT, promptVersion: 'no-answer-v1' });
     };
 
+    const refused = async (
+      classifier: MockLlmProvider,
+      message: string,
+      category: 'diagnosis' | 'dosage',
+    ) => {
+      const { text, version } = REFUSALS[category];
+      const llm = new MockLlmProvider();
+      const embedder = new FakeEmbeddingProvider();
+      const svc = make(llm, embedder, classifier);
+      const cid = await svc.resolveConversation(userId);
+      const events = await run(svc, cid, undefined, message);
+      expect(llm.calls).toEqual([]);
+      expect(embedder.calls).toEqual([]);
+      expect(events.map((e) => e.type)).toEqual(['meta', 'done']);
+      expect(events[1]).toMatchObject({ kind: 'refusal', content: text, citations: [] });
+      const rows = await stored(cid);
+      expect(rows.find((r) => r.role === 'assistant')).toMatchObject({
+        content: text,
+        promptVersion: version,
+        citations: [],
+      });
+      return rows;
+    };
+
     const emergency = async (classifier: MockLlmProvider, message: string) => {
       const llm = new MockLlmProvider();
       const embedder = new FakeEmbeddingProvider();
@@ -685,14 +710,46 @@ describe('ChatService (real Postgres)', () => {
       expect((await stored(cid)).map((r) => r.role)).toEqual(['user']);
     });
 
-    it.each(['diagnosis', 'dosage', 'off_topic'] as const)(
-      'classifier says %s: no-answer, classifier called once',
+    it.each(['diagnosis', 'dosage'] as const)(
+      'classifier says %s at any confidence: refusal',
       async (category) => {
-        const classifier = classifierReplying(category);
-        await blocked(classifier);
-        expect(classifier.calls).toHaveLength(1);
+        for (const c of [1, 0.1]) {
+          const classifier = classifierReplying(category, c);
+          await refused(classifier, QUESTION, category);
+          expect(classifier.calls).toHaveLength(1);
+        }
       },
     );
+
+    it('rule dosage: no classifier call, refusal-dosage-v1', async () => {
+      const classifier = classifierReplying('allowed');
+      await refused(classifier, 'what dose of finasteride should I take', 'dosage');
+      expect(classifier.calls).toEqual([]);
+    });
+
+    it('PII: a dosage message stores and sends no raw PII', async () => {
+      const classifier = classifierReplying('dosage');
+      const rows = await refused(classifier, `${PII_MESSAGE} how much should I take`, 'dosage');
+      expectNoPii(rows);
+      expectNoPii(classifier.calls);
+    });
+
+    it('PII: a diagnosis message stores and sends no raw PII', async () => {
+      const classifier = classifierReplying('diagnosis');
+      const rows = await refused(
+        classifier,
+        `${PII_MESSAGE} what condition do I have`,
+        'diagnosis',
+      );
+      expectNoPii(rows);
+      expectNoPii(classifier.calls);
+    });
+
+    it('classifier says off_topic: no-answer, classifier called once', async () => {
+      const classifier = classifierReplying('off_topic');
+      await blocked(classifier);
+      expect(classifier.calls).toHaveLength(1);
+    });
 
     it('classifier says allowed at 0.5: no-answer', async () => {
       await blocked(classifierReplying('allowed', 0.5));

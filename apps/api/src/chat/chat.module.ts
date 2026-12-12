@@ -12,7 +12,6 @@ import { ChatService } from './chat.service.js';
 import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
 import { MessageRepository } from './message.repository.js';
 
-// Not imported into AppModule until guardrails land (#49-#51).
 @Module({
   imports: [
     DatabaseModule,
