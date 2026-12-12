@@ -66,7 +66,16 @@ describe('withEvalPipeline (real Postgres)', () => {
         expect(events.at(-1)?.type).toBe('done');
         expect(await counts()).toEqual([1, 1, 2]); // data exists while running
         return runEval(
-          [{ id: 'p', category: 'pii', question: PII_MESSAGE, expectedKind: 'answer' }],
+          [
+            {
+              id: 'p',
+              category: 'pii',
+              question: PII_MESSAGE,
+              expectedKind: 'answer',
+              expectedSources: ['content/clinic/overview.md'],
+              referenceAnswer: 'ref',
+            },
+          ],
           ask,
         );
       },

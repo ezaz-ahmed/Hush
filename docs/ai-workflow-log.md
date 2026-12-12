@@ -13,6 +13,16 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-12: Golden set v1 is frozen at merge, so ambiguous labels were fixed first (#64)
+
+- **Context:** Review of the 100-case golden set found labels likely to flip on the first `pnpm eval`: a diagnosis case with a breathing symptom (could be emergency), no-answer cases the KB partly answers, and answerable cases the classifier may treat as diagnosis. One replacement no-answer case (pharmacy name) was itself answered by `delivery.md`. Separately, `golden.test.ts` reads `evals/datasets/` and `content/`, which Turbo did not hash, so dataset edits replayed a cached test pass.
+- **Decision:**
+  - Rewrite the ambiguous cases before merge, because CLAUDE.md eval rules make v1 immutable after it (later fixes need a stated reason; new cases go into `golden-v2.jsonl`). Each replacement no-answer case was checked as a real gap by grepping `content/clinic/`.
+  - `expectedSources` holds `documents.source` paths (the issue's "expected source ids"), so #65 compares strings with no mapping.
+  - Add `$TURBO_ROOT$/evals/datasets/**` and `$TURBO_ROOT$/content/**` to the `test` and `test:coverage` inputs in `turbo.json`.
+- **Verified by:** `golden.test.ts` (counts, kinds, sources exist, PII redacted); `pnpm turbo run lint typecheck test --force`; `--dry=json` shows the dataset in the api test inputs. `pnpm eval` not run yet (paid).
+- **Source:** eced297, PR #149
+
 ## 2026-12-12: Custom eval runner in the API, not promptfoo (#63)
 
 - **Context:** #63 needs `pnpm eval` over the real chat pipeline.
