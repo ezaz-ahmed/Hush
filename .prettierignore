@@ -4,3 +4,4 @@ dist
 pnpm-lock.yaml
 apps/api/drizzle
 apps/api/prompts
+graphify-out

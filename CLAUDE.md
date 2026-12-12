@@ -62,9 +62,14 @@ content/         knowledge base markdown with licence frontmatter; clinic/ (own 
 evals/           (planned) golden sets, metrics, results history
 docs/            AI workflow log, retired specs, content sources; planned: PDPA mapping, error analysis
 docs/specs/      retired specs, one per ticket
+graphify-out/    knowledge graph of the repo (graph.json, GRAPH_REPORT.md, graph.html); generated, don't hand-edit
 ```
 
 Tests sit next to source as `src/**/*.test.ts(x)`. Integration tests use `*.int.test.ts`; e2e tests will live in a Playwright folder (planned).
+
+### Knowledge graph
+
+For architecture or "what connects to what" questions, read `graphify-out/GRAPH_REPORT.md` or run `graphify query "<question>"` before grepping widely. The graph is a snapshot and can be stale, so verify against the code before relying on it. Rebuild with `/graphify . --update` after notable changes.
 
 ## Non-negotiable rules
 
