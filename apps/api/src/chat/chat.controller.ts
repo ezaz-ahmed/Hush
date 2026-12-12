@@ -42,7 +42,12 @@ export class ChatController {
     });
     if (raw.destroyed) ac.abort(); // client dropped before the listener existed
     try {
-      for await (const event of this.chat.handle(conversationId, body.message, ac.signal)) {
+      for await (const event of this.chat.handle(
+        conversationId,
+        body.clientMessageId,
+        body.message,
+        ac.signal,
+      )) {
         if (ac.signal.aborted) break;
         raw.write(sseFrame(event));
       }

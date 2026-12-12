@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type Ref } from 'react';
 import { CHAT_MESSAGE_MAX, EMERGENCY_NUMBER, type ChatCitation } from '@hush/shared';
 import { streamChat } from '../../lib/chat-client';
+import { newUuid } from '../../lib/uuid';
 import { splitCitations } from './citations';
 import { chatReducer, initialChatState, type ChatAction, type ChatState } from './chat-state';
 
@@ -249,13 +250,13 @@ export function Chat() {
   }, []);
 
   const run = useCallback(
-    async (message: string) => {
+    async (message: string, clientMessageId: string) => {
       abortRef.current?.abort(); // a superseded run must not touch the new turn
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       const live = () => !ctrl.signal.aborted;
       const result = await streamChat(
-        { conversationId: stateRef.current.conversationId, message },
+        { conversationId: stateRef.current.conversationId, clientMessageId, message },
         ctrl.signal,
       );
       if (!live()) return;
@@ -286,23 +287,24 @@ export function Chat() {
 
   const onSubmit = () => {
     const text = input.trim();
+    const userId = newUuid(); // once per send; Retry reuses it as the API's clientMessageId (#121)
     if (
       !dispatch({
         type: 'submit',
         text,
-        userId: nextId(),
+        userId,
         assistantId: nextId(),
       })
     )
       return;
     setInput('');
-    void run(text);
+    void run(text, userId);
   };
 
   const onRetry = () => {
     const last = stateRef.current.messages.findLast((m) => m.role === 'user');
     if (!last) return;
-    if (dispatch({ type: 'retry', assistantId: nextId() })) void run(last.content);
+    if (dispatch({ type: 'retry', assistantId: nextId() })) void run(last.content, last.id);
   };
 
   // Abort silently on unmount; also covers strict-mode's mount/unmount/mount.

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Logger, NotFoundException } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,9 +41,10 @@ describe('ChatService (real Postgres)', () => {
     conversationId: string,
     signal = new AbortController().signal,
     message = QUESTION,
+    clientMessageId = randomUUID(),
   ) => {
     const events: ChatEvent[] = [];
-    for await (const e of svc.handle(conversationId, message, signal)) {
+    for await (const e of svc.handle(conversationId, clientMessageId, message, signal)) {
       expect(chatEventSchema.safeParse(e).success).toBe(true);
       events.push(e);
     }
@@ -387,7 +389,7 @@ describe('ChatService (real Postgres)', () => {
       const svc = make(llm);
       const cid = await svc.resolveConversation(userId);
       const types: string[] = [];
-      for await (const e of svc.handle(cid, QUESTION, ac.signal)) {
+      for await (const e of svc.handle(cid, randomUUID(), QUESTION, ac.signal)) {
         types.push(e.type);
         if (e.type === type) ac.abort();
       }
@@ -420,7 +422,7 @@ describe('ChatService (real Postgres)', () => {
       const svc = make(hanging);
       const cid = await svc.resolveConversation(userId);
       const events: ChatEvent[] = [];
-      for await (const e of svc.handle(cid, QUESTION, ac.signal)) {
+      for await (const e of svc.handle(cid, randomUUID(), QUESTION, ac.signal)) {
         events.push(e);
         if (e.type === 'token') ac.abort();
       }
@@ -839,6 +841,47 @@ describe('ChatService (real Postgres)', () => {
       await run(svc, await svc.resolveConversation(userId), undefined, PII_MESSAGE);
       expect(classifier.calls).toHaveLength(1);
       expectNoPii(classifier.calls);
+    });
+
+    describe('retry with the same clientMessageId (#121)', () => {
+      const flaky = (): MockLlmProvider => {
+        let n = 0;
+        return new MockLlmProvider(() =>
+          n++ === 0
+            ? new LlmError('down')
+            : [JSON.stringify({ category: 'allowed', confidence: 1 })],
+        );
+      };
+
+      it('a retry after a classifier failure stores one user row, same meta id, and re-runs the classifier', async () => {
+        const classifier = flaky();
+        const llm = new MockLlmProvider(['ok [S1]']);
+        const svc = make(llm, new FakeEmbeddingProvider(), classifier);
+        const cid = await svc.resolveConversation(userId);
+        const clientMessageId = randomUUID();
+        const first = await run(svc, cid, undefined, PII_MESSAGE, clientMessageId);
+        expect(first[1]).toEqual({ type: 'error', code: 'llm_unavailable' });
+        const second = await run(svc, cid, undefined, PII_MESSAGE, clientMessageId);
+        expect(second[0]).toEqual(first[0]); // same meta.userMessageId
+        expect(classifier.calls).toHaveLength(2); // rule 5: guardrails run again
+        expectNoPii(classifier.calls); // rule 1
+        const users = (await stored(cid)).filter((m) => m.role === 'user');
+        expect(users).toHaveLength(1);
+        expect(users[0]?.content).toBe(redact(PII_MESSAGE).text);
+      });
+
+      it('a retry still hits the emergency branch (no answer LLM)', async () => {
+        const classifier = classifierReplying('emergency');
+        const llm = new MockLlmProvider();
+        const svc = make(llm, new FakeEmbeddingProvider(), classifier);
+        const cid = await svc.resolveConversation(userId);
+        const clientMessageId = randomUUID();
+        await run(svc, cid, undefined, QUESTION, clientMessageId);
+        const second = await run(svc, cid, undefined, QUESTION, clientMessageId);
+        expect(second.at(-1)).toMatchObject({ type: 'done', kind: 'emergency' });
+        expect(classifier.calls).toHaveLength(2);
+        expect(llm.calls).toEqual([]);
+      });
     });
   });
 });

@@ -18,40 +18,64 @@ const citation = {
   url: null,
 };
 
+const cmid = '4d5e6f70-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
+
 describe('chatRequestSchema', () => {
   it('accepts a message without conversationId', () => {
-    expect(chatRequestSchema.parse({ message: 'hi' })).toEqual({ message: 'hi' });
+    expect(chatRequestSchema.parse({ clientMessageId: cmid, message: 'hi' })).toEqual({
+      clientMessageId: cmid,
+      message: 'hi',
+    });
+  });
+
+  it('requires a uuid clientMessageId', () => {
+    expect(chatRequestSchema.safeParse({ message: 'hi' }).success).toBe(false);
+    expect(chatRequestSchema.safeParse({ clientMessageId: 'nope', message: 'hi' }).success).toBe(
+      false,
+    );
   });
 
   it('accepts a message with a uuid conversationId and trims it', () => {
-    expect(chatRequestSchema.parse({ conversationId: id, message: '  hi  ' })).toEqual({
+    expect(
+      chatRequestSchema.parse({ conversationId: id, clientMessageId: cmid, message: '  hi  ' }),
+    ).toEqual({
       conversationId: id,
+      clientMessageId: cmid,
       message: 'hi',
     });
   });
 
   it('rejects blank and whitespace-only messages', () => {
-    expect(chatRequestSchema.safeParse({ message: '' }).success).toBe(false);
-    expect(chatRequestSchema.safeParse({ message: '   \n ' }).success).toBe(false);
+    expect(chatRequestSchema.safeParse({ clientMessageId: cmid, message: '' }).success).toBe(false);
+    expect(chatRequestSchema.safeParse({ clientMessageId: cmid, message: '   \n ' }).success).toBe(
+      false,
+    );
   });
 
   it('enforces the max length after trim', () => {
-    expect(chatRequestSchema.safeParse({ message: 'a'.repeat(CHAT_MESSAGE_MAX) }).success).toBe(
-      true,
-    );
-    expect(chatRequestSchema.safeParse({ message: 'a'.repeat(CHAT_MESSAGE_MAX + 1) }).success).toBe(
-      false,
-    );
+    expect(
+      chatRequestSchema.safeParse({ clientMessageId: cmid, message: 'a'.repeat(CHAT_MESSAGE_MAX) })
+        .success,
+    ).toBe(true);
+    expect(
+      chatRequestSchema.safeParse({
+        clientMessageId: cmid,
+        message: 'a'.repeat(CHAT_MESSAGE_MAX + 1),
+      }).success,
+    ).toBe(false);
   });
 
   it('rejects a non-uuid conversationId', () => {
-    expect(chatRequestSchema.safeParse({ conversationId: 'nope', message: 'hi' }).success).toBe(
-      false,
-    );
+    expect(
+      chatRequestSchema.safeParse({ conversationId: 'nope', clientMessageId: cmid, message: 'hi' })
+        .success,
+    ).toBe(false);
   });
 
   it('rejects extra keys', () => {
-    expect(chatRequestSchema.safeParse({ message: 'hi', extra: 1 }).success).toBe(false);
+    expect(
+      chatRequestSchema.safeParse({ clientMessageId: cmid, message: 'hi', extra: 1 }).success,
+    ).toBe(false);
   });
 });
 

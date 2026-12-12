@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { DB, type Db } from '../database/database.module.js';
 import { conversations, messages, type Citation } from '../database/schema.js';
 
@@ -29,10 +29,19 @@ export class MessageRepository {
     return row?.id ?? null;
   }
 
-  async insertUserMessage(conversationId: string, content: string): Promise<string> {
+  /** Idempotent per (conversation, clientMessageId): a retry returns the existing row's id (#121). */
+  async insertUserMessage(
+    conversationId: string,
+    clientMessageId: string,
+    content: string,
+  ): Promise<string> {
     const [row] = await this.db
       .insert(messages)
-      .values({ conversationId, role: 'user', content })
+      .values({ conversationId, clientMessageId, role: 'user', content })
+      .onConflictDoUpdate({
+        target: [messages.conversationId, messages.clientMessageId],
+        set: { content: sql`excluded.content` },
+      })
       .returning({ id: messages.id });
     return required(row).id;
   }

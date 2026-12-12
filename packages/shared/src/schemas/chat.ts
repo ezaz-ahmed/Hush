@@ -4,6 +4,7 @@ export const CHAT_MESSAGE_MAX = 2000;
 
 export const chatRequestSchema = z.strictObject({
   conversationId: z.uuid().optional(), // absent = new conversation
+  clientMessageId: z.uuid(), // one per user send; a retry reuses it so the API stores one user row
   message: z.string().trim().min(1).max(CHAT_MESSAGE_MAX),
 });
 export type ChatRequest = z.infer<typeof chatRequestSchema>;

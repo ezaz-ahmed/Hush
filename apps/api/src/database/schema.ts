@@ -8,6 +8,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   vector,
 } from 'drizzle-orm/pg-core';
@@ -158,6 +159,8 @@ export const messages = pgTable(
     citations: jsonb('citations').$type<Citation[]>().notNull().default([]),
     guardrailDecision: guardrailDecision('guardrail_decision'),
     promptVersion: text('prompt_version'),
+    // Set on user rows only; a retried send reuses it so it stores one row (#121).
+    clientMessageId: uuid('client_message_id'),
     // clock_timestamp(), not now(): messages saved in one transaction must not tie.
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
@@ -165,6 +168,10 @@ export const messages = pgTable(
   },
   (t) => [
     index('messages_conversation_id_idx').on(t.conversationId),
+    uniqueIndex('messages_conversation_client_message_id_uq').on(
+      t.conversationId,
+      t.clientMessageId,
+    ),
     check(
       'messages_assistant_prompt_version_check',
       sql`${t.role} <> 'assistant' OR ${t.promptVersion} IS NOT NULL`,

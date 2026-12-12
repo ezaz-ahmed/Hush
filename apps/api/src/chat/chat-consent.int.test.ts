@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ConfigModule } from '@nestjs/config';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
@@ -32,7 +33,7 @@ describe('POST /chat consent enforcement (real Postgres, real Fastify, real cook
       method: 'POST',
       url: '/chat',
       headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
-      payload: JSON.stringify({ message: QUESTION }),
+      payload: JSON.stringify({ clientMessageId: randomUUID(), message: QUESTION }),
     });
   const grant = (values: Partial<typeof consents.$inferInsert> = {}) =>
     testDb.db

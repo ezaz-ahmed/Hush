@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ConfigModule } from '@nestjs/config';
 import { Logger } from '@nestjs/common';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
@@ -45,7 +46,7 @@ describe('POST /chat rate limiting (real Postgres, real Fastify)', () => {
         'content-type': 'application/json',
         ...(opts.user ? { cookie: signedUserCookie(opts.user, SECRET) } : {}),
       },
-      payload: JSON.stringify(opts.body ?? { message: QUESTION }),
+      payload: JSON.stringify(opts.body ?? { clientMessageId: randomUUID(), message: QUESTION }),
     });
 
   beforeAll(async () => {
@@ -180,7 +181,7 @@ describe('POST /chat rate limiting (real Postgres, real Fastify)', () => {
   });
 
   it('a 400 counts toward the limit; once over it the answer is 429, not 400', async () => {
-    const bad = { message: '   ' };
+    const bad = { clientMessageId: randomUUID(), message: '   ' };
     expect((await post({ user: userA, body: bad })).statusCode).toBe(400);
     expect((await post({ user: userA, body: bad })).statusCode).toBe(400);
     expect((await post({ user: userA, body: bad })).statusCode).toBe(429);
