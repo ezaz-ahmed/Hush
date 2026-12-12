@@ -1,0 +1,80 @@
+import { existsSync, readdirSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+import { validateEnv } from '../config/env.js';
+import * as schema from '../database/schema.js';
+import { VoyageEmbeddingProvider } from '../embedding/voyage-embedding-provider.js';
+import { AnthropicLlmProvider } from '../llm/anthropic-llm-provider.js';
+import { parseDatasets } from './dataset.js';
+import { evalErrorMessage } from './errors.js';
+import { summarize } from './metrics.js';
+import { withEvalPipeline } from './pipeline.js';
+import { runEval } from './run.js';
+
+// Same as run-ingest.ts: loadEnvFile never overrides vars already set in the process.
+if (existsSync('.env')) process.loadEnvFile('.env');
+
+async function main(): Promise<void> {
+  // Before anything else, so no pool is opened: evals write to whatever DATABASE_URL points at.
+  if (process.env.NODE_ENV?.trim().toLowerCase() === 'production') {
+    throw new Error('evals: refusing to run with NODE_ENV=production');
+  }
+  const env = validateEnv(process.env);
+  if (!env.ANTHROPIC_API_KEY)
+    throw new Error('Invalid env: ANTHROPIC_API_KEY is required for eval');
+  if (!env.VOYAGE_API_KEY) throw new Error('Invalid env: VOYAGE_API_KEY is required for eval');
+
+  const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+  const datasetDir = join(repoRoot, 'evals/datasets');
+  const files = readdirSync(datasetDir)
+    .filter((f) => f.endsWith('.jsonl'))
+    .sort();
+  if (files.length === 0) throw new Error('evals: no datasets in evals/datasets');
+  const cases = parseDatasets(
+    files.map((f) => ({ file: f, text: readFileSync(join(datasetDir, f), 'utf8') })),
+  );
+
+  const llm = new AnthropicLlmProvider({
+    apiKey: env.ANTHROPIC_API_KEY,
+    model: env.ANTHROPIC_MODEL,
+  });
+  const embedder = new VoyageEmbeddingProvider({ apiKey: env.VOYAGE_API_KEY });
+  const startedAt = new Date().toISOString();
+  const pool = new Pool({ connectionString: env.DATABASE_URL });
+  try {
+    const db = drizzle({ client: pool, schema });
+    const results = await withEvalPipeline(db, llm, embedder, (ask) => runEval(cases, ask));
+    const summary = summarize(results);
+
+    console.table(
+      Object.fromEntries(
+        Object.entries(summary.byCategory).map(([k, v]) => [
+          k,
+          { passed: v.passed, total: v.total, kindAccuracy: v.kindAccuracy.toFixed(2) },
+        ]),
+      ),
+    );
+    console.log(
+      `kind accuracy ${summary.kindAccuracy.toFixed(2)} (${summary.passed}/${summary.total}), ${summary.errors} errors`,
+    );
+
+    const outDir = join(repoRoot, 'evals/results');
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(
+      join(outDir, 'latest.json'),
+      JSON.stringify({ startedAt, model: llm.model, datasets: files, summary, results }, null, 2) +
+        '\n',
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
+try {
+  await main();
+} catch (err) {
+  console.error(evalErrorMessage(err));
+  process.exitCode = 1;
+}

@@ -13,6 +13,16 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-12: Custom eval runner in the API, not promptfoo (#63)
+
+- **Context:** #63 needs `pnpm eval` over the real chat pipeline.
+- **Decision:**
+  - A small TypeScript runner in `apps/api/src/evals/` calls `ChatService.handle` directly; promptfoo would need a wrapper around that same code plus a large dependency tree.
+  - Root `evals/` holds only data (`datasets/`, `results/`). Raw questions go only to `handle()`, so redaction stays the single choke point, and results files carry case ids, not question text.
+  - Evals use whatever `DATABASE_URL` points to (like `pnpm ingest`), refuse production, and delete their synthetic user in `finally`.
+- **Verified by:** unit tests for parsing, scoring and the runner; `pipeline.int.test.ts` (cleanup and no raw PII at the providers).
+- **Source:** PR #148 (#63)
+
 ## 2026-12-12: TRUST_PROXY is an opt-in allow-list, Next does not set x-forwarded-for (#122)
 
 - **Context:** Behind the Next `/api` rewrite every request reaches the API from Next's address, so the per-IP rate limits collapse into one bucket.
