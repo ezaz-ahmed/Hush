@@ -21,7 +21,7 @@ Format:
   - `ChatModule` is mounted, so the API fails at boot without `ANTHROPIC_API_KEY` or `VOYAGE_API_KEY` (existing factory behaviour, not made zod-required so ingest and tests are unchanged).
   - Unit tests override the providers so they never need keys. `app.int.test.ts` proves identity, consent, guardrails and the chat throttler (chat limits win) through `AppModule`.
 - **Verified by:** `pnpm lint && pnpm typecheck && pnpm test && pnpm test:int`.
-- **Source:** PR for #51
+- **Source:** PR #142 (#51)
 
 ## 2026-12-08: Bangladesh numbers replace the issue's Singapore numbers (#50)
 
