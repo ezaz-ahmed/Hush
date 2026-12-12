@@ -21,7 +21,7 @@ Format:
   - Root `evals/` holds only data (`datasets/`, `results/`). Raw questions go only to `handle()`, so redaction stays the single choke point, and results files carry case ids, not question text.
   - Evals use whatever `DATABASE_URL` points to (like `pnpm ingest`), refuse production, and delete their synthetic user in `finally`.
 - **Verified by:** unit tests for parsing, scoring and the runner; `pipeline.int.test.ts` (cleanup and no raw PII at the providers).
-- **Source:** PR for #63
+- **Source:** PR #148 (#63)
 
 ## 2026-12-12: TRUST_PROXY is an opt-in allow-list, Next does not set x-forwarded-for (#122)
 
