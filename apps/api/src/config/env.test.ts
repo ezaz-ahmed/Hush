@@ -234,4 +234,45 @@ describe('validateEnv', () => {
       );
     });
   });
+
+  describe('TRUST_PROXY', () => {
+    it('is absent when unset or blank', () => {
+      expect(validateEnv(base)).not.toHaveProperty('TRUST_PROXY');
+      expect(validateEnv({ ...base, TRUST_PROXY: '' })).not.toHaveProperty('TRUST_PROXY');
+      expect(validateEnv({ ...base, TRUST_PROXY: '  ' })).not.toHaveProperty('TRUST_PROXY');
+    });
+
+    it.each(['127.0.0.1', '127.0.0.1,::1', '10.0.0.0/8', 'fd00::/16', '127.0.0.1, ::1'])(
+      'accepts %s unchanged',
+      (TRUST_PROXY) => {
+        expect(validateEnv({ ...base, TRUST_PROXY }).TRUST_PROXY).toBe(TRUST_PROXY);
+      },
+    );
+
+    it.each([
+      'true',
+      '*',
+      'all',
+      '1',
+      'localhost',
+      '127.0.0.1/33',
+      '::1/129',
+      '0.0.0.0/0',
+      '::/0',
+      '127.0.0.1,',
+      '::ffff:0.0.0.0/96',
+      '::ffff:0:0/96',
+      '::ffff:127.0.0.1',
+      '0.0.0.0/1,128.0.0.0/1',
+      '::/1,8000::/1',
+      '10.0.0.0/7',
+      'fd00::/15',
+      'fe80::1%eth0',
+      '::ffff:0:0%eth0/96',
+    ])('rejects %s', (TRUST_PROXY) => {
+      expect(() => validateEnv({ ...base, TRUST_PROXY })).toThrow(
+        new Error('Invalid env: TRUST_PROXY'),
+      );
+    });
+  });
 });

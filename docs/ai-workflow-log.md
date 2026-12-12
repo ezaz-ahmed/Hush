@@ -13,6 +13,16 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-12: TRUST_PROXY is an opt-in allow-list, Next does not set x-forwarded-for (#122)
+
+- **Context:** Behind the Next `/api` rewrite every request reaches the API from Next's address, so the per-IP rate limits collapse into one bucket.
+- **Decision:**
+  - `TRUST_PROXY` accepts only IPs/CIDRs (no `true`, `*`, hop counts or `/0`): Fastify 5.12 ignores a numeric value. Unset trusts nobody.
+  - Next 16.4 adds no `x-forwarded-for` on a rewrite, so set it only when an edge proxy in front of Next writes the header; otherwise any client could choose its bucket.
+  - `main.ts` validates env before building the Fastify adapter (`createFastifyAdapter`), because `trustProxy` is read at construction.
+- **Verified by:** `trust-proxy.test.ts` (spoofed XFF, untrusted peer, unset), `env.test.ts`, and a manual run: `TRUST_PROXY='*' node dist/main.js` exits 1 with `Invalid env: TRUST_PROXY`.
+- **Source:** #122
+
 ## 2026-12-12: Refusal templates; chat mounted, keys required at boot (#51)
 
 - **Context:** #49 sent diagnosis and dosage to the generic no-answer "until #51". With all guardrails done, chat could go live.
