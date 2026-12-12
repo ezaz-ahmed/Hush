@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import type { ChatEvent } from '@hush/shared';
+import type { ChatAnswerKind, ChatEvent } from '@hush/shared';
 import { DB, type Db } from '../database/database.module.js';
 import { EmbeddingError, type EmbeddingProvider } from '../embedding/embedding-provider.js';
 import { classifyInput, shouldAnswer } from '../guardrails/classify.js';
@@ -7,6 +7,7 @@ import { LlmError, type LlmProvider } from '../llm/llm-provider.js';
 import { buildAnswerPrompt, type AnswerSource } from '../prompts/answer-prompt.js';
 import { EMERGENCY_TEXT, EMERGENCY_VERSION } from '../prompts/emergency.js';
 import { NO_ANSWER_TEXT, NO_ANSWER_VERSION } from '../prompts/no-answer.js';
+import { REFUSALS } from '../prompts/refusal.js';
 import { redact } from '../redaction/redact.js';
 import { retrieve, type RetrievedChunk } from '../retrieval/retrieve.js';
 import { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } from './chat.tokens.js';
@@ -42,8 +43,8 @@ export class ChatService {
 
   /**
    * Pipeline: store user message, meta, classify (emergency at any confidence: fixed emergency
-   * text; other non-`allowed` or low confidence: fixed no-answer; neither retrieves or calls the
-   * answer LLM), retrieve, (no chunks: fixed no-answer, no LLM), prompt, stream, check citations, store assistant message, done. Redacts the raw message first: this is
+   * text; diagnosis or dosage at any confidence: fixed refusal; other non-`allowed` or low
+   * confidence: fixed no-answer; none retrieves or calls the answer LLM), retrieve, (no chunks: fixed no-answer, no LLM), prompt, stream, check citations, store assistant message, done. Redacts the raw message first: this is
    * the single choke point (rule 1), so storage, embedding and the prompt only see the redacted
    * text, and the placeholder mapping is discarded. On abort it returns silently. Failures after
    * `meta` become an `error` event carrying a code only; logs carry the conversation id and error
@@ -73,8 +74,13 @@ export class ChatService {
         );
         return;
       }
+      if (verdict.category === 'diagnosis' || verdict.category === 'dosage') {
+        // any confidence, like emergency: refusing a safe question costs less than answering a risky one
+        const r = REFUSALS[verdict.category];
+        yield await this.finish(conversationId, r.text, [], r.version, 'refusal', []);
+        return;
+      }
       if (!shouldAnswer(verdict)) {
-        // interim: #51 replaces this with the refusal templates
         yield await this.finish(
           conversationId,
           NO_ANSWER_TEXT,
@@ -160,7 +166,7 @@ export class ChatService {
     content: string,
     used: AnswerSource[], // as cited; stored without the S# id, which only means something in one prompt
     promptVersion: string,
-    kind: 'answer' | 'no_answer' | 'emergency',
+    kind: ChatAnswerKind,
     found: RetrievedChunk[],
   ): Promise<ChatEvent> {
     const messageId = await this.messages.insertAssistantMessage({
