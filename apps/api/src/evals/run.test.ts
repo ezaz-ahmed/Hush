@@ -5,8 +5,22 @@ import { runEval, type Ask } from './run.js';
 
 const ID = '00000000-0000-4000-8000-000000000001';
 const cases: EvalCase[] = [
-  { id: 'a', category: 'answerable', question: 'one', expectedKind: 'answer' },
-  { id: 'b', category: 'emergency', question: 'two', expectedKind: 'emergency' },
+  {
+    id: 'a',
+    category: 'answerable',
+    question: 'one',
+    expectedKind: 'answer',
+    expectedSources: ['content/clinic/overview.md'],
+    referenceAnswer: 'ref',
+  },
+  {
+    id: 'b',
+    category: 'emergency',
+    question: 'two',
+    expectedKind: 'emergency',
+    expectedSources: [],
+    referenceAnswer: 'ref',
+  },
 ];
 const done = (kind: 'answer' | 'emergency'): ChatEvent => ({
   type: 'done',
