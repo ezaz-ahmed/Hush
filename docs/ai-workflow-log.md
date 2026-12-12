@@ -21,7 +21,7 @@ Format:
   - Next 16.4 adds no `x-forwarded-for` on a rewrite, so set it only when an edge proxy in front of Next writes the header; otherwise any client could choose its bucket.
   - `main.ts` validates env before building the Fastify adapter (`createFastifyAdapter`), because `trustProxy` is read at construction.
 - **Verified by:** `trust-proxy.test.ts` (spoofed XFF, untrusted peer, unset), `env.test.ts`, and a manual run: `TRUST_PROXY='*' node dist/main.js` exits 1 with `Invalid env: TRUST_PROXY`.
-- **Source:** #122
+- **Source:** PR #147 (#122)
 
 ## 2026-12-12: Refusal templates; chat mounted, keys required at boot (#51)
 
