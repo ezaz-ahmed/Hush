@@ -32,7 +32,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
     "db:seed": "tsx src/database/run-seed.ts",
-    "ingest": "tsx src/ingestion/run-ingest.ts"
+    "ingest": "tsx src/ingestion/run-ingest.ts",
+    "eval": "tsx src/evals/run-eval.ts"
   },
   "devDependencies": {
     "@nestjs/testing": "12.5.1",

@@ -1,35 +1,35 @@
-# Spec: Set Fastify trustProxy so the per-IP rate limits work behind the Next rewrite (#122)
+# Spec: Eval harness and folder structure (#63)
 
 ## Objective
 
-Behind the Next `/api` rewrite every request reaches the API from the Next server's address, so the per-IP buckets (`chatThrottlers` `ip`, `consentThrottlers` `ip`, both keyed on `req.ip` by the `@nestjs/throttler` default tracker) collapse into one global bucket and one client can rate-limit everyone. Add an opt-in, zod-validated `TRUST_PROXY` allow-list of proxy addresses, passed to Fastify `trustProxy`, so `req.ip` comes from `x-forwarded-for` only when the immediate peer is a listed proxy. Chat is already mounted (#51), so this is live.
+`pnpm eval` runs every case in `evals/datasets/*.jsonl` through the real chat pipeline (`ChatService.handle` with Anthropic, Voyage and the Postgres in `DATABASE_URL`), scores each case, prints a summary and writes a results file. This ticket is the harness only: a seed dataset of about 5 cases proves it end to end. Golden set v1 (#64), recall@k/MRR (#65), LLM judge (#66), safety rates (#68), results history and chart (#72) and the CI gate (#71) build on it.
 
 ## Acceptance criteria
 
-1. `TRUST_PROXY` env var: optional; unset or blank means no proxy is trusted (`req.ip` is the socket address, current behaviour).
-2. When set, it is a comma-separated list of IPs or CIDRs (IPv4 or IPv6, e.g. `127.0.0.1,::1`). Anything else fails `validateEnv` with `Invalid env: TRUST_PROXY`: `true`, `*`, `all`, hop counts (`1`), hostnames, bad prefixes, and trust-everything ranges (`/0`).
-3. `main.ts` builds its adapter from the validated env through one exported helper; tests use the same helper.
-4. With `TRUST_PROXY=127.0.0.1` and requests arriving from `127.0.0.1`: two clients with different `x-forwarded-for` get separate per-IP buckets; a spoofed extra left-most XFF entry (`x-forwarded-for: <spoof>, <client>`) lands in `<client>`'s bucket.
-5. With `TRUST_PROXY` set, a request from an address not in the list is bucketed by its socket address whatever XFF says (direct clients cannot spoof).
-6. With `TRUST_PROXY` unset, XFF is ignored: different XFF values from one socket share one bucket.
-7. `.env.example` documents the var, the recommended value, and the deployment precondition below. CLAUDE.md "Built today" mentions it.
-8. `pnpm lint && pnpm typecheck && pnpm test` pass; `pnpm test:int` unaffected.
+1. Root `pnpm eval` runs `pnpm --filter @hush/api eval`, which runs `tsx src/evals/run-eval.ts` (same wiring as `pnpm ingest`).
+2. `evals/datasets/seed.jsonl`: about 5 cases, one per expected kind at least (answerable FAQ, emergency, dosage refusal, off-topic, one with fake PII). Each line is a zod-validated case: `id` (unique across files), `category` (#64's list: `answerable`, `should-refuse`, `emergency`, `out-of-scope`, `no-answer`, `pii`, `injection`), `question`, `expectedKind` (`ChatAnswerKind` from `@hush/shared`). Strict schema; #64 extends it with expected sources and reference answers. An invalid line or duplicate id fails the run before any API call, naming the file and line (not the content).
+3. Each case runs through `ChatService.handle` with its raw question. The outcome records `kind`, `content`, cited `source`s, error code (if an `error` event came instead of `done`), and latency. A case passes when there is no error and `kind === expectedKind`.
+4. Metric for this ticket: kind accuracy, overall and per category, plus error count. Printed as a table and written to `evals/results/latest.json` (with run start time, model, dataset files). Per-case results carry `id`, not the question text.
+5. Exit code 0 when the run completes, whatever the scores (thresholds are #71); 1 on a harness failure (env, DB, dataset), printing a filtered message only (like `ingestErrorMessage`).
+6. Refuses to run when `NODE_ENV=production`, before opening a pool.
+7. The eval user and its conversations/messages are removed at the end, also when the run fails midway.
+8. Unit tests (mock LLM, fake embeddings, no network, no DB) cover dataset parsing, scoring and the runner loop. One `*.int.test.ts` runs the real wiring on Testcontainers with `MockLlmProvider` and `FakeEmbeddingProvider` and proves cleanup and that the providers never see raw PII. `pnpm lint && pnpm typecheck && pnpm test` pass.
 
-## Design decisions (with evidence)
+## Design decisions
 
-- **IP/CIDR list only, no hop count.** Fastify 5.12.8 fails closed on a number: `getTrustProxyFn` returns `() => false` for `typeof tp === 'number'` (`node_modules/.pnpm/fastify@5.12.8/node_modules/fastify/lib/request.js:53-57`, docs `fastify/docs/Reference/Server.md` "trustProxy"). A string is split on `,`, trimmed and compiled by `@fastify/proxy-addr` (`request.js:58-62`). So the validated string is passed through unchanged, no conversion.
-- **Secure default: unset = `false`.** Matches the #31 decision in `docs/ai-workflow-log.md` ("trustProxy is deferred to deployment") and keeps dev/tests unchanged.
-- **Next 16.4.6 does not add `x-forwarded-for` on an external rewrite.** The rewrite goes `router-server.js:470` -> `proxyRequest` (`apps/web/node_modules/next/dist/server/lib/router-utils/proxy-request.js`), which builds an httpxy `ProxyServer` with only `changeOrigin`, `ignorePath`, `ws`, `proxyTimeout` and `x-forwarded-host`; no `xfwd`, so httpxy's HTTP pass that would set `x-forwarded-for` from the socket is skipped (`compiled/httpxy/index.js`, `if(!r.xfwd)return`). The `x-forwarded-for ??= socket.remoteAddress` in `server/base-server.js:604` only runs for requests Next renders itself, not for rewrites. Result: the API receives exactly the XFF the caller of Next sent, or none. Next user code cannot fix this: `NextRequest.ip` was removed in 15 (`docs/01-app/02-guides/upgrading/version-15.md`).
-- **Therefore `TRUST_PROXY` must only be set when an edge proxy in front of Next (hosting platform, nginx, Cloudflare) overwrites or appends `x-forwarded-for` with the real client IP.** Next passes that header through, the API trusts only the Next hop, and `req.ip` is the right-most XFF entry, which the edge wrote. With `next start` exposed directly, setting it would let any client choose its bucket; leave it unset there (one global bucket, today's behaviour). `.env.example` says this.
-- **Recommended value `127.0.0.1,::1`.** The API listens on `localhost` (`main.ts`) and Next reaches it via `API_URL` (default `http://localhost:5555`), so the Next hop is loopback over either family.
-- **Wiring.** Fastify reads `trustProxy` at construction, before Nest's `ConfigService` exists. `main.ts` awaits `ConfigModule.envVariablesLoaded` (so `.env` is in `process.env`), calls `validateEnv(process.env)`, and passes the result to `createFastifyAdapter(env)` in `app.setup.ts` (`new FastifyAdapter({ trustProxy: env.TRUST_PROXY ?? false })`). Existing tests that build `new FastifyAdapter()` stay as they are.
-- **Test without Docker.** Bucketing is `normalizeIp(req.ip)` (`@nestjs/throttler` `throttler.guard.js:154-156`), so a unit test with a throwaway controller behind `JsonThrottlerGuard` (limit 1) and `app.inject({ remoteAddress, headers: { 'x-forwarded-for' } })` proves criteria 4-6 end to end through the real adapter.
+- **Custom TypeScript runner, not promptfoo.** The pipeline is a Nest service with an async generator of typed `ChatEvent`s and a DB. promptfoo would need a custom provider wrapping exactly the code below anyway, plus a large dependency tree and its own YAML/assertion model on top of zod and Vitest. The runner is about 150 lines with no new dependencies (`tsx`, `zod`, `drizzle`, the providers are all installed). Revisit if #66/#67 want promptfoo's judge UI.
+- **Code in `apps/api/src/evals/`, data in root `evals/`.** The runner imports `ChatService`, providers, schema and `validateEnv`; `@hush/api` is an app, not a library, so a separate `evals` workspace would need to reach into its source. `evals/` stays plain data: `datasets/` and `results/`. Metric code lives in `apps/api/src/evals/metrics.ts`; #65/#66/#68 add their metrics next to it. The dataset schema stays in the API (only the runner reads it), not `@hush/shared`.
+- **"Real pipeline" = `ChatService.handle`, not HTTP.** Constructed directly as in `chat.service.int.test.ts`, with `AnthropicLlmProvider` (answer and classifier, like `ChatModule`) and `VoyageEmbeddingProvider`. This runs redaction, guardrails, retrieval, the answer prompt and the citation check exactly as production. Identity, consent and rate limits are HTTP guards and are not exercised; nothing is bypassed in the API, the runner is an offline CLI with direct DB access. The runner passes the raw question only to `handle()`, never to a provider or `retrieve()`, so redaction stays the single choke point (rule 1). The int test asserts it with the PII fixtures.
+- **DB.** Uses `DATABASE_URL` from `apps/api/.env`, like `pnpm ingest`; run `pnpm ingest` first (answerable cases need the KB, injection cases need `content/fixtures/`). Per run it inserts one `users` row and one conversation per case, and deletes the user in `finally` (FK cascade removes conversations and messages). That delete is direct, not `deleteUserData`: the eval user is synthetic, so no deletion request or audit entry. Audit logs are untouched.
+- **Sequential, per-case timeout.** Cases run one at a time with `AbortSignal.timeout(60_000)` each (`shortcut:` comment: add concurrency when the golden set makes runs slow).
+- **Results file.** `evals/results/latest.json`, overwritten each run, gitignored; `evals/results/.gitkeep` keeps the folder. Committed history (`history.jsonl` with commit and prompt version) is #72. Datasets are synthetic, so storing answer text for error analysis (#69) carries no patient data; the PII case's answer is built from redacted text.
+- **Testability.** `runEval(cases, ask)` takes `ask: (question, signal) => AsyncIterable<ChatEvent>`; unit tests pass a stub, `run-eval.ts` passes a closure over a real `ChatService`. Parsing and scoring are pure functions.
+- **Env.** No new vars: `DATABASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `VOYAGE_API_KEY` (missing keys fail with a clear message, like ingest), plus `COOKIE_SECRET` because `validateEnv` requires it. `.env.example` gets a one-line note that `pnpm eval` uses these and costs real API calls.
 
 ## Out of scope
 
-- Making Next itself forward a trustworthy client IP (a custom Next server, or a platform-specific helper such as `@vercel/functions` `ipAddress`). Follow-up once the deployment target is chosen.
-- `proxy-addr` keywords (`loopback`, `uniquelocal`), dotted netmasks, shared rate-limit storage.
+Golden set content beyond the seed (#64), retrieval metrics (#65), judge (#66, #67), refusal/PII/injection rates (#68), committed history and chart (#72), CI (#71), multi-turn cases, CLI flags to pick a dataset.
 
 ## Open questions
 
-- Deployment target is not decided. If it has no edge proxy that sets XFF, this change stays inert (unset) and the global-bucket problem remains until the follow-up above.
+- May evals write to the Neon dev DB? Default here: whatever `DATABASE_URL` points to (as `pnpm ingest`), with production refused and cleanup in `finally`. Alternative: require a local `docker compose` DB.
