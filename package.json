@@ -14,6 +14,7 @@
     "test": "turbo run test",
     "test:coverage": "turbo run test:coverage",
     "test:int": "turbo run test:int",
+    "test:e2e": "turbo run test:e2e",
     "ingest": "pnpm --filter @hush/api ingest",
     "eval": "pnpm --filter @hush/api eval",
     "format": "prettier --write .",

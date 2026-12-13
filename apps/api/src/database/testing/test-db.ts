@@ -13,6 +13,7 @@ const migrationsFolder = fileURLToPath(new URL('../../../drizzle', import.meta.u
 
 export interface TestDb {
   db: Db; // db.$client is the pg Pool
+  url: string;
   /** Ends the pool, then stops the container. */
   stop(): Promise<void>;
 }
@@ -31,6 +32,7 @@ export async function startTestDb(): Promise<TestDb> {
   }
   return {
     db,
+    url: container.getConnectionUri(),
     stop: async () => {
       try {
         await pool.end();

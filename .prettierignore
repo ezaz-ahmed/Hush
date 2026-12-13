@@ -1,7 +1,10 @@
 dist
+e2e-dist
 .turbo
 .next
 pnpm-lock.yaml
 apps/api/drizzle
 apps/api/prompts
 graphify-out
+apps/web/test-results
+apps/web/playwright-report

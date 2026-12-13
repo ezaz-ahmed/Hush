@@ -21,3 +21,8 @@ coverage
 
 # Eval run results (pnpm eval); regenerated each run
 /evals/results/latest.json
+
+# Playwright
+/apps/api/e2e-dist/
+/apps/web/test-results/
+/apps/web/playwright-report/

@@ -10,5 +10,12 @@
     "sourceMap": false,
     "plugins": [{ "name": "next" }]
   },
-  "include": ["next-env.d.ts", "next.config.ts", "src", ".next/types/**/*.ts"]
+  "include": [
+    "next-env.d.ts",
+    "next.config.ts",
+    "playwright.config.ts",
+    "e2e",
+    "src",
+    ".next/types/**/*.ts"
+  ]
 }
