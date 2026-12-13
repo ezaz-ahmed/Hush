@@ -50,7 +50,7 @@ describe('runEval', () => {
       yield { type: 'token', text: 'x' };
       yield done('answer');
     };
-    const [r] = await runEval(cases.slice(0, 1), ask, () => (t += 5));
+    const [r] = await runEval(cases.slice(0, 1), ask, { now: () => (t += 5) });
     expect(r).toMatchObject({
       id: 'a',
       passed: true,
@@ -99,9 +99,68 @@ describe('runEval', () => {
         : (async function* () {
             yield done('emergency');
           })();
-    const results = await runEval(cases, ask, Date.now, 20);
+    const results = await runEval(cases, ask, { timeoutMs: 20 });
     expect(results[0]?.outcome.errorCode).toBe('timeout');
     expect(results[0]?.passed).toBe(false);
     expect(results[1]?.passed).toBe(true);
+  });
+
+  describe('retrieval', () => {
+    const emergencyAsk: Ask = async function* () {
+      yield done('emergency');
+    };
+    const ok = (id: string) => async () => [id];
+
+    it('calls retrieveSources only for cases with expected sources, with the question', async () => {
+      const asked: string[] = [];
+      const results = await runEval(cases, emergencyAsk, {
+        retrieveSources: async (q) => (asked.push(q), ['content/clinic/overview.md']),
+      });
+      expect(asked).toEqual(['one']);
+      expect(results[0]?.retrieval).toEqual({
+        sources: ['content/clinic/overview.md'],
+        recallAt5: 1,
+        reciprocalRank: 1,
+      });
+      expect(results[1]?.retrieval).toBeUndefined();
+    });
+
+    it('scores retrieval even when the chat errored', async () => {
+      const ask: Ask = async function* () {
+        yield { type: 'error', code: 'llm_unavailable' };
+      };
+      const [r] = await runEval(cases.slice(0, 1), ask, { retrieveSources: ok('x') });
+      expect(r?.outcome.errorCode).toBe('llm_unavailable');
+      expect(r?.retrieval).toMatchObject({ recallAt5: 0, reciprocalRank: 0 });
+    });
+
+    it('records a retrieval throw as internal without its message and continues', async () => {
+      const results = await runEval(cases, emergencyAsk, {
+        retrieveSources: async () => {
+          throw new Error('embedding secret');
+        },
+      });
+      expect(results[0]?.retrieval).toEqual({
+        sources: [],
+        recallAt5: 0,
+        reciprocalRank: 0,
+        errorCode: 'internal',
+      });
+      expect(JSON.stringify(results)).not.toContain('secret');
+      expect(results[1]?.passed).toBe(true);
+    });
+
+    it('records a hung retrieval as timeout', async () => {
+      const [r] = await runEval(cases.slice(0, 1), emergencyAsk, {
+        retrieveSources: () => new Promise(() => undefined),
+        timeoutMs: 20,
+      });
+      expect(r?.retrieval?.errorCode).toBe('timeout');
+    });
+
+    it('adds no retrieval field without retrieveSources', async () => {
+      const [r] = await runEval(cases.slice(0, 1), emergencyAsk);
+      expect(r).not.toHaveProperty('retrieval');
+    });
   });
 });

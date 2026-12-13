@@ -59,7 +59,7 @@ describe('withEvalPipeline (real Postgres)', () => {
       testDb.db,
       llm,
       spy,
-      async (ask) => {
+      async (ask, retrieveSources) => {
         const events: ChatEvent[] = [];
         for await (const e of ask(PII_MESSAGE, new AbortController().signal)) events.push(e);
         expect(events.map((e) => e.type)).toContain('meta');
@@ -77,6 +77,7 @@ describe('withEvalPipeline (real Postgres)', () => {
             },
           ],
           ask,
+          { retrieveSources },
         );
       },
       classifier,
@@ -85,6 +86,7 @@ describe('withEvalPipeline (real Postgres)', () => {
     expect(llm.calls.length).toBeGreaterThan(0); // the answer LLM really ran
     expect(embedded.length).toBeGreaterThan(0);
     expect(results[0]?.passed).toBe(true);
+    expect(results[0]?.retrieval).toEqual({ sources: ['faq.md'], recallAt5: 0, reciprocalRank: 0 });
     expectNoPii([llm.calls, classifier.calls, embedded]);
     expect(await counts()).toEqual([0, 0, 0]);
   });

@@ -1,6 +1,12 @@
 import type { ChatEvent } from '@hush/shared';
 import type { EvalCase } from './dataset.js';
-import { scoreCase, type CaseResult, type Outcome } from './metrics.js';
+import {
+  retrievalScores,
+  scoreCase,
+  type CaseResult,
+  type Outcome,
+  type RetrievalResult,
+} from './metrics.js';
 
 export type Ask = (question: string, signal: AbortSignal) => AsyncIterable<ChatEvent>;
 
@@ -43,14 +49,53 @@ async function collect(
   return outcome;
 }
 
+/** Same timeout race as `collect`: retrieve/embed/DB ignore the signal. */
+async function retrieveCase(
+  retrieveSources: (question: string) => Promise<string[]>,
+  c: EvalCase,
+  timeoutMs: number,
+): Promise<RetrievalResult> {
+  const failed = (errorCode: string): RetrievalResult => ({
+    sources: [],
+    recallAt5: 0,
+    reciprocalRank: 0,
+    errorCode,
+  });
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), timeoutMs);
+  });
+  const work = retrieveSources(c.question);
+  work.catch(() => undefined); // a late failure after the timeout must not be unhandled
+  try {
+    const r = await Promise.race([work, timeout]);
+    return r === 'timeout' ? failed('timeout') : retrievalScores(c.expectedSources, r);
+  } catch {
+    return failed('internal'); // message dropped: it could echo content
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface RunOptions {
+  /** Ranked chunk sources for a question; only called for cases with expectedSources. */
+  retrieveSources?: (question: string) => Promise<string[]>;
+  now?: () => number;
+  timeoutMs?: number;
+}
+
 /** Runs cases one at a time; a failing case is recorded and the run continues. */
 export async function runEval(
   cases: EvalCase[],
   ask: Ask,
-  now: () => number = Date.now,
-  timeoutMs: number = CASE_TIMEOUT_MS,
+  { retrieveSources, now = Date.now, timeoutMs = CASE_TIMEOUT_MS }: RunOptions = {},
 ): Promise<CaseResult[]> {
   const results: CaseResult[] = [];
-  for (const c of cases) results.push(scoreCase(c, await collect(ask, c.question, now, timeoutMs)));
+  for (const c of cases) {
+    const result = scoreCase(c, await collect(ask, c.question, now, timeoutMs));
+    if (retrieveSources && c.expectedSources.length > 0)
+      result.retrieval = await retrieveCase(retrieveSources, c, timeoutMs);
+    results.push(result);
+  }
   return results;
 }
