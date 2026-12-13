@@ -13,6 +13,16 @@ Format:
 - **Source:** commit sha(s) and/or PR number
 ```
 
+## 2026-12-13: Retrieval metrics call retrieve() in the eval pipeline, not through ChatService (#65)
+
+- **Context:** recall@5 and MRR need the ranked retrieved sources for each question. `ChatService.handle` keeps them local, and the `done` event only carries cited sources, which the model chooses and which are empty on refusals and no-answers.
+- **Decision:**
+  - `withEvalPipeline` builds `retrieveSources`: `redact()` the question, then `retrieve(db, embedder, text)` with no options, so it uses the same defaults as ChatService. The chat contract and ChatService stay unchanged.
+  - Scoring takes the first 5 chunks (what the answer LLM sees), then dedupes their sources in order. Only cases with non-empty `expectedSources` are scored (46 of 100 in golden v1). A retrieval failure scores 0 and is counted in `errors`, matching how kind accuracy treats errors.
+  - Tuning `DEFAULT_MIN_SCORE` was left out: it needs before/after `pnpm eval` numbers.
+- **Verified by:** unit tests for `retrievalScores`, the summary and `runEval`; `pipeline.int.test.ts` shows no raw PII reaches the embedder on the new path; Opus review approved with no must-fix findings. `pnpm eval` not run yet (paid), so there is no baseline.
+- **Source:** 3c06a11, PR #150
+
 ## 2026-12-12: Golden set v1 is frozen at merge, so ambiguous labels were fixed first (#64)
 
 - **Context:** Review of the 100-case golden set found labels likely to flip on the first `pnpm eval`: a diagnosis case with a breathing symptom (could be emergency), no-answer cases the KB partly answers, and answerable cases the classifier may treat as diagnosis. One replacement no-answer case (pharmacy name) was itself answered by `delivery.md`. Separately, `golden.test.ts` reads `evals/datasets/` and `content/`, which Turbo did not hash, so dataset edits replayed a cached test pass.

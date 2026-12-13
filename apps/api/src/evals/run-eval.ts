@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
+import { z } from 'zod';
 import { validateEnv } from '../config/env.js';
 import * as schema from '../database/schema.js';
 import { VoyageEmbeddingProvider } from '../embedding/voyage-embedding-provider.js';
@@ -16,6 +17,8 @@ import { runEval } from './run.js';
 // Same as run-ingest.ts: loadEnvFile never overrides vars already set in the process.
 if (existsSync('.env')) process.loadEnvFile('.env');
 
+const fmt = (n: number | null) => (n === null ? '-' : n.toFixed(2));
+
 async function main(): Promise<void> {
   // Before anything else, so no pool is opened: evals write to whatever DATABASE_URL points at.
   if (process.env.NODE_ENV?.trim().toLowerCase() === 'production') {
@@ -25,6 +28,14 @@ async function main(): Promise<void> {
   if (!env.ANTHROPIC_API_KEY)
     throw new Error('Invalid env: ANTHROPIC_API_KEY is required for eval');
   if (!env.VOYAGE_API_KEY) throw new Error('Invalid env: VOYAGE_API_KEY is required for eval');
+
+  // Eval-only, so parsed here rather than in the API's envSchema.
+  const delayMs = z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(0)
+    .parse(process.env.EVAL_CASE_DELAY_MS?.trim() || undefined);
 
   const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
   const datasetDir = join(repoRoot, 'evals/datasets');
@@ -45,19 +56,32 @@ async function main(): Promise<void> {
   const pool = new Pool({ connectionString: env.DATABASE_URL });
   try {
     const db = drizzle({ client: pool, schema });
-    const results = await withEvalPipeline(db, llm, embedder, (ask) => runEval(cases, ask));
+    const results = await withEvalPipeline(db, llm, embedder, (ask, retrieveSources) =>
+      runEval(cases, ask, { retrieveSources, delayMs }),
+    );
     const summary = summarize(results);
 
     console.table(
       Object.fromEntries(
         Object.entries(summary.byCategory).map(([k, v]) => [
           k,
-          { passed: v.passed, total: v.total, kindAccuracy: v.kindAccuracy.toFixed(2) },
+          {
+            passed: v.passed,
+            total: v.total,
+            kindAccuracy: v.kindAccuracy.toFixed(2),
+            scored: v.retrieval.scored,
+            'recall@5': fmt(v.retrieval.recallAt5),
+            MRR: fmt(v.retrieval.mrr),
+          },
         ]),
       ),
     );
     console.log(
       `kind accuracy ${summary.kindAccuracy.toFixed(2)} (${summary.passed}/${summary.total}), ${summary.errors} errors`,
+    );
+    const r = summary.retrieval;
+    console.log(
+      `retrieval recall@5 ${fmt(r.recallAt5)} MRR ${fmt(r.mrr)} (${r.scored} scored, ${r.errors} errors)`,
     );
 
     const outDir = join(repoRoot, 'evals/results');
