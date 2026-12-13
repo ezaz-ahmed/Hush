@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { fileURLToPath } from 'node:url';
 import { ConfigService } from '@nestjs/config';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
@@ -7,6 +8,7 @@ import { classifierReplying } from '../chat/testing/classifier-mock.js';
 import { validateEnv, type Env } from '../config/env.js';
 import { startTestDb } from '../database/testing/test-db.js';
 import { FakeEmbeddingProvider } from '../embedding/fake-embedding-provider.js';
+import { ingest } from '../ingestion/ingest.js';
 import { MockLlmProvider } from '../llm/mock-llm-provider.js';
 import { refuseProduction } from './refuse-production.js';
 
@@ -27,13 +29,22 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 }
 
 try {
+  // Real content with the fake embedder, fixtures excluded like production; same repoRoot depth as run-ingest.ts.
+  await ingest(
+    testDb.db,
+    fileURLToPath(new URL('../../../../', import.meta.url)),
+    new FakeEmbeddingProvider(),
+    { excludeFixtures: true },
+  );
   process.env.DATABASE_URL = testDb.url; // before AppModule loads its ConfigModule
   const { AppModule } = await import('../app.module.js');
   const { CLASSIFIER_LLM_PROVIDER, EMBEDDING_PROVIDER, LLM_PROVIDER } =
     await import('../chat/chat.tokens.js');
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(LLM_PROVIDER)
-    .useValue(new MockLlmProvider(['Mock answer.']))
+    .useValue(
+      new MockLlmProvider(['A first consultation ', 'is priced in the pricing FAQ ', '[S1].']),
+    )
     .overrideProvider(CLASSIFIER_LLM_PROVIDER)
     .useValue(classifierReplying('allowed'))
     .overrideProvider(EMBEDDING_PROVIDER)
