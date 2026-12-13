@@ -33,7 +33,8 @@
     "db:studio": "drizzle-kit studio",
     "db:seed": "tsx src/database/run-seed.ts",
     "ingest": "tsx src/ingestion/run-ingest.ts",
-    "eval": "tsx src/evals/run-eval.ts"
+    "eval": "tsx src/evals/run-eval.ts",
+    "e2e:server": "tsc -p tsconfig.e2e.json && node e2e-dist/e2e/server.js"
   },
   "devDependencies": {
     "@nestjs/testing": "12.5.1",
