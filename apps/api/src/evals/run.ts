@@ -82,16 +82,26 @@ export interface RunOptions {
   retrieveSources?: (question: string) => Promise<string[]>;
   now?: () => number;
   timeoutMs?: number;
+  /** Pause between cases, to stay under provider rate limits (e.g. Voyage's 3 RPM free tier). */
+  delayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** Runs cases one at a time; a failing case is recorded and the run continues. */
 export async function runEval(
   cases: EvalCase[],
   ask: Ask,
-  { retrieveSources, now = Date.now, timeoutMs = CASE_TIMEOUT_MS }: RunOptions = {},
+  {
+    retrieveSources,
+    now = Date.now,
+    timeoutMs = CASE_TIMEOUT_MS,
+    delayMs = 0,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  }: RunOptions = {},
 ): Promise<CaseResult[]> {
   const results: CaseResult[] = [];
   for (const c of cases) {
+    if (delayMs > 0 && results.length > 0) await sleep(delayMs);
     const result = scoreCase(c, await collect(ask, c.question, now, timeoutMs));
     if (retrieveSources && c.expectedSources.length > 0)
       result.retrieval = await retrieveCase(retrieveSources, c, timeoutMs);

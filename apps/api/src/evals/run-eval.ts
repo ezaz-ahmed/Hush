@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
+import { z } from 'zod';
 import { validateEnv } from '../config/env.js';
 import * as schema from '../database/schema.js';
 import { VoyageEmbeddingProvider } from '../embedding/voyage-embedding-provider.js';
@@ -28,6 +29,14 @@ async function main(): Promise<void> {
     throw new Error('Invalid env: ANTHROPIC_API_KEY is required for eval');
   if (!env.VOYAGE_API_KEY) throw new Error('Invalid env: VOYAGE_API_KEY is required for eval');
 
+  // Eval-only, so parsed here rather than in the API's envSchema.
+  const delayMs = z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(0)
+    .parse(process.env.EVAL_CASE_DELAY_MS?.trim() || undefined);
+
   const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
   const datasetDir = join(repoRoot, 'evals/datasets');
   const files = readdirSync(datasetDir)
@@ -48,7 +57,7 @@ async function main(): Promise<void> {
   try {
     const db = drizzle({ client: pool, schema });
     const results = await withEvalPipeline(db, llm, embedder, (ask, retrieveSources) =>
-      runEval(cases, ask, { retrieveSources }),
+      runEval(cases, ask, { retrieveSources, delayMs }),
     );
     const summary = summarize(results);
 

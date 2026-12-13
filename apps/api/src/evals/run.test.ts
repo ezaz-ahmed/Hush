@@ -1,5 +1,5 @@
 import type { ChatEvent } from '@hush/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { EvalCase } from './dataset.js';
 import { runEval, type Ask } from './run.js';
 
@@ -103,6 +103,37 @@ describe('runEval', () => {
     expect(results[0]?.outcome.errorCode).toBe('timeout');
     expect(results[0]?.passed).toBe(false);
     expect(results[1]?.passed).toBe(true);
+  });
+
+  it('sleeps delayMs between cases, not before the first or after the last', async () => {
+    const log: string[] = [];
+    const ask: Ask = async function* (question) {
+      log.push(`ask ${question}`);
+      yield done('emergency');
+    };
+    const sleep = (ms: number) => {
+      log.push(`sleep ${ms}`);
+      return Promise.resolve();
+    };
+    await runEval([...cases, ...cases], ask, { delayMs: 50, sleep });
+    expect(log).toEqual([
+      'ask one',
+      'sleep 50',
+      'ask two',
+      'sleep 50',
+      'ask one',
+      'sleep 50',
+      'ask two',
+    ]);
+  });
+
+  it('does not sleep when delayMs is 0', async () => {
+    const sleep = vi.fn(() => Promise.resolve());
+    const ask: Ask = async function* () {
+      yield done('emergency');
+    };
+    await runEval(cases, ask, { sleep });
+    expect(sleep).not.toHaveBeenCalled();
   });
 
   describe('retrieval', () => {
