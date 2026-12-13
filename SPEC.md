@@ -1,30 +1,27 @@
-# Spec: Playwright setup (#55)
+# Spec: E2E question answered with citations (#57)
 
 ## Objective
 
-Add a Playwright e2e harness that boots the real web app and the real API against a throwaway Testcontainers pgvector database, with the mock LLM and fake embedder, and keeps a trace and screenshot of every failed test. One smoke test proves the stack is wired. No further e2e features. Not high-risk: no change to redaction, consent, audit, retention, guardrails, prompts or any production code path (the API runs its full guard chain; only the three provider tokens are swapped, outside the production build).
+Extend the #55 Playwright harness so one e2e test asks a known question in the browser and sees a streamed, grounded answer with a citation marker and the source panel. This is the happy path through the real stack (Next rewrite, identity, consent, throttler, redaction, classifier, retrieval, prompt, citation check, SSE, web rendering), with mock LLMs and the fake embedder. Not high-risk: only the test-only e2e server (`apps/api/src/e2e/`, never in `dist/`) and `apps/web/e2e/` change; no production code, guardrail, prompt or redaction change.
 
 ## Acceptance criteria
 
-1. `pnpm test:e2e` (root, via a Turbo `test:e2e` task) runs Playwright from `apps/web`, chromium only. It is not part of `pnpm test` or `pnpm test:int`.
-2. Playwright `webServer` starts two processes, `reuseExistingServer: false` (never attach to a dev server, which points at Neon and real providers): the API e2e server on `localhost:5556` (ready when `GET /health` is 200) and the web app built and started with `next build && next start --port 3100` and `API_URL=http://localhost:5556`. Ports differ from dev (5555, 3000), so e2e runs alongside `pnpm dev`.
-3. The API e2e server (`apps/api/src/e2e/server.ts`, `pnpm --filter @hush/api e2e:server`):
-   - refuses to start when `NODE_ENV` is `production` (trimmed, case-insensitive) before opening anything; the check is a pure exported function with a unit test;
-   - starts `startTestDb()` (pgvector container, all migrations applied; `TestDb` gains `url`), sets `DATABASE_URL` to it **before** importing `AppModule`, and asserts the validated `DATABASE_URL` equals the container URL before listening (a developer's `apps/api/.env` must never win);
-   - builds the app like `app.int.test.ts`: `Test.createTestingModule({ imports: [AppModule] })` overriding `LLM_PROVIDER` (`MockLlmProvider`, fixed reply), `CLASSIFIER_LLM_PROVIDER` (`classifierReplying('allowed')`) and `EMBEDDING_PROVIDER` (`FakeEmbeddingProvider`), then `createFastifyAdapter` + `configureApp`, so identity, throttler, consent, redaction and guardrails run unchanged;
-   - on SIGTERM/SIGINT closes the app, then stops the container (Ryuk is the backstop on SIGKILL).
-4. `playwright.config.ts`: `trace: 'retain-on-failure'`, `screenshot: 'only-on-failure'`, `forbidOnly` in CI, reporters `list` + `html` (`open: 'never'`). `apps/web/test-results/` and `apps/web/playwright-report/` are gitignored and lint/prettier-ignored.
-5. One smoke test `apps/web/e2e/smoke.spec.ts`: home page shows `api: ok`; then `/chat` shows the consent screen, clicking "I agree" reveals the "Your question" textbox (proves browser to Next rewrite to API to test DB write and cookie; `/health` alone never touches the DB). No content ingest: the chat is not exercised.
-6. CI runs e2e after `pnpm build`: install chromium with deps, `pnpm test:e2e`, upload `test-results/` and `playwright-report/` as an artifact on failure. Job timeout raised to 20 min.
-7. `pnpm lint && pnpm typecheck && pnpm test && pnpm test:e2e` pass locally.
+1. On startup, after migrations and before listening, the e2e server runs the existing `ingest()` over the repo's `content/` with `FakeEmbeddingProvider` and `excludeFixtures: true`, into the test container. A failed ingest exits non-zero like any other startup error.
+2. The e2e server's answer `MockLlmProvider` streams a fixed reply in several deltas that cites `[S1]` (for example `['A first consultation ', 'is priced in the pricing FAQ ', '[S1].']`). The classifier mock stays `classifierReplying('allowed')` (confidence 1).
+3. New `apps/web/e2e/chat-citations.spec.ts`: go to `/chat`, click "I agree", type `How much does a Hush Health consultation cost?` into "Your question", send. Then assert:
+   - the `POST /api/chat` response is 200 with `content-type: text/event-stream` (the answer is streamed, not one JSON body);
+   - the answer text from the mock reply is visible;
+   - a citation marker link named `Source 1: Hush Health pricing FAQ` is visible and its `href` targets the first source list item;
+   - the "Sources" section lists `Hush Health pricing FAQ` with an excerpt.
+4. The #55 smoke test still passes unchanged.
+5. `pnpm lint && pnpm typecheck && pnpm test && pnpm test:e2e` pass locally.
 
 ## Design decisions
 
-- **Playwright lives in `apps/web`** (`e2e/` folder, `@playwright/test` devDependency). It tests the web app; a separate `e2e` workspace would add package, tsconfig and lint wiring for no gain. Vitest's `--dir src` already excludes `e2e/`; `tsconfig.json` `include` gains `e2e` and `playwright.config.ts`.
-- **Mock providers via a test-only entry point, not an env flag.** Nothing in `src/main.ts`, `ChatModule` or the env schema changes, so production has no switch to flip. The entry point is excluded from `tsconfig.build.json` (`src/e2e/**`), never reaches `dist/`, and also refuses `NODE_ENV=production`.
-- **Why it is compiled, not run with tsx:** Nest DI needs decorator metadata, which esbuild (tsx) drops. `tsconfig.e2e.json` extends `tsconfig.json` (so `testing/` helpers are included), excludes `*.test.ts`, and emits to `apps/api/e2e-dist/` (gitignored, lint/prettier-ignored). Same depth as `dist/`, so the `../../prompts` and `../../../drizzle` URLs resolve. `e2e:server` = `tsc -p tsconfig.e2e.json && node e2e-dist/e2e/server.js`.
-- **The DB is owned by the API e2e process, not Playwright `globalSetup`:** Playwright starts `webServer` before `globalSetup`, so a URL created in `globalSetup` cannot reach the API's env. One process owning the container also means one cleanup path.
-- **Web is built and started, not `next dev`:** Next 16's lockfile blocks a second `next dev` in the same project, and the production build is what ships. `API_URL` is read at build time for rewrites, so the build gets the e2e URL. It overwrites `apps/web/.next`; Turbo keys `build` on `API_URL`, so the next `pnpm build` rebuilds or restores.
-- **Fixed, non-secret e2e env:** `PORT=5556`, a fixed 32+ char `COOKIE_SECRET` in the Playwright config. No new API env vars, so `.env.example` is unchanged.
-- **New dependency:** `@playwright/test` (Microsoft, actively maintained), required by the issue. Pinned exact like other test deps.
-- **CI runs e2e** because a harness nobody runs rots, and stack boot (env, migrations, rewrites, cookie) is what unit and integration tests cannot see. Docker is already used by `test:int` on `ubuntu-latest`; chromium only keeps install around a minute.
+- **Real content via the existing `ingest()`, not a hand-inserted chunk.** No new seed code, and the test exercises chunking and the real document title. Checked: with `FakeEmbeddingProvider` (bag of words), the question above scores about 0.54 against the pricing FAQ "How much does a Hush Health consultation cost?" chunk, well over `DEFAULT_MIN_SCORE` 0.3, and that chunk ranks in the top results. If content edits ever drop it below the threshold, the e2e fails with the fixed no-answer, which is the right signal.
+- **Assert on the document title, not on which chunk is S1.** S1 is the best-scoring chunk; the top two are both from the pricing FAQ, so the title is stable while the exact chunk is not.
+- **Fixtures excluded**, matching production ingest, so the planted prompt-injection doc cannot affect ranking.
+- **repoRoot** is `new URL('../../../../', import.meta.url)` from `e2e-dist/e2e/server.js`, the same depth as `run-ingest.ts`.
+- **One mock reply for every chat request.** The e2e server cannot vary replies per test; the citation `[S1]` is valid whenever retrieval returns at least one chunk, which every answered e2e question needs anyway. Later e2e tickets that need other replies can switch to a responder function.
+- **"Streamed" is proven by the SSE response header plus the final rendered answer**, not by timing intermediate token renders, which would be flaky with an instant mock.
+- No new dependencies, env vars or CI changes.
